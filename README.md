@@ -11,7 +11,9 @@
 поставляемые пакеты знаний еще не готовы. Наличие этого репозитория не означает,
 что функция доступна пользователям BunkerAI.
 
-Локальная проверка: Python 3.12, зависимости из `requirements-test.txt`, затем
+Локальная проверка: Python 3.12, сначала зависимости из
+`requirements-ingest.txt` с `--require-hashes --only-binary=:all:`, затем
+`requirements-test.txt`, после этого
 `python -m unittest discover -s tests -v`. PDF ingest использует `pypdf`,
 DjVu ingest - локальные утилиты DjVuLibre; для страницы без текстового слоя
 в тестах нужны Tesseract и `eng`/`rus` traineddata по языку пакета. Синтетические

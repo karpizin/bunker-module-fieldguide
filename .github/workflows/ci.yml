@@ -44,7 +44,9 @@ jobs:
         with:
           python-version: '3.12'
       - name: Install test-only manifest parser
-        run: python3 -m pip install -r requirements-test.txt
+        run: |
+          python3 -m pip install --require-hashes --only-binary=:all: -r requirements-ingest.txt
+          python3 -m pip install -r requirements-test.txt
       - name: Install document rendering and English OCR test tools
         run: sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends djvulibre-bin poppler-utils tesseract-ocr tesseract-ocr-eng fonts-dejavu-core
       - name: Verify pinned Russian OCR data for tests
