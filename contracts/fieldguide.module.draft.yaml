@@ -1,0 +1,40 @@
+# Contract fixture only. FG-05 must implement the endpoint before enabling it.
+schema_version: bunker.module/v1
+id: fieldguide
+version: 0.0.1
+display_name: Bunker FieldGuide
+enabled: false
+runtime:
+  kind: external-http
+  adapter: http-json-v1
+  endpoint_env: BUNKER_FIELDGUIDE_URL
+compatibility:
+  bunker: ">=0.4.11 <0.5.0"
+network:
+  mode: offline
+health:
+  ready: /health/ready
+  timeout_ms: 2500
+tools:
+  - name: fieldguide.capabilities
+    description: Report installed FieldGuide features without exposing personal data.
+    risk: read
+    invocation:
+      method: POST
+      path: /tools/capabilities
+    input_schema:
+      type: object
+      additionalProperties: false
+    output_schema:
+      type: object
+      additionalProperties: false
+      required: [module, status, features]
+      properties:
+        module: {type: string, const: fieldguide}
+        status: {type: string, enum: [ready, degraded]}
+        features:
+          type: array
+          items: {type: string}
+    timeout_ms: 2500
+    idempotent: true
+    required_scopes: [fieldguide.read]

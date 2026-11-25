@@ -60,3 +60,22 @@
   обязательные негативные проверки. Регион/сезон не объявлены утвержденными;
   FG-03b заблокирована до ответа владельца. Следующая независимая задача -
   FG-04, контракт модуля с Core.
+
+### Проход FG-04
+
+- FG-01b еще ожидает загрузки: `aria2c` работает, новых завершенных файлов
+  после атласа нет. Решения по FG-03b от владельца пока нет.
+- По текущему Core `0.4.11` сверены Go manifest loader, read-only caller JWT,
+  `bunker.module.jobs/v1`, view/command routes и operations backup/restore.
+  Подготовлен отключенный draft manifest и [контракт подключения](CORE_CONTRACT.md).
+  Проверка `go run ./cmd/module-validator --core-version 0.4.11
+  /Users/slava/Documents/bunker-module-fieldguide/contracts/fieldguide.module.draft.yaml`
+  прошла: `valid fieldguide 0.0.1 for Core 0.4.11 (1 tools)`.
+- Найдено расхождение: Go loader принимает `operations` и кастомные
+  `data_plane.views/commands`, а отдельная JSON Schema их не описывает.
+  Этот долг Core не менялся; будущий manifest проверять через Go validator.
+- Длительное фотоопределение решено запускать через authenticated jobs с
+  idempotency, не через синхронный agent tool. Geo/DataClerk остаются
+  независимыми: без несуществующего межмодульного делегирования FieldGuide
+  не вызывает их напрямую. Коммит прохода: `docs: define FieldGuide Core
+  integration contract`. Следующая задача - FG-05.

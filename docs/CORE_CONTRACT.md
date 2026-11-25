@@ -1,0 +1,80 @@
+# FieldGuide / Bunker Core: контракт подключения
+
+**Срез:** 25 ноября 2026 года, Core `0.4.11`. Это проверенный проект
+интеграции, не работающий module endpoint. [Отключенный draft manifest](../contracts/fieldguide.module.draft.yaml)
+валидируется текущим Core; включать его до FG-05 нельзя.
+
+## Что подтвердил текущий Core
+
+| Поверхность | Текущий контракт | Решение FieldGuide |
+|---|---|---|
+| Manifest | `bunker.module/v1`, `external-http`, `http-json-v1`, semver compatibility и health; загрузчик проверяет известные YAML-поля | `id: fieldguide`, `endpoint_env: BUNKER_FIELDGUIDE_URL`, `network.mode: offline`, начальный диапазон `>=0.4.11 <0.5.0` |
+| Agent tools | Core требует authenticated caller и `required_scopes` до вызова; даже read-only tool получает короткоживущий module-specific JWT | Все read tools требуют `fieldguide.read`. Module проверяет HS256, `iss`, `aud=fieldguide`, `exp`, `sid`, `scp`; `sub` - единственный owner ID |
+| Tool payload | `POST` получает только schema-validated JSON arguments; результат - `{"ok":true,"result":...}` или стандартная ошибка, максимум 64 KiB | Не принимать `user_id`/`owner_id` из arguments; не возвращать большие фото или страницы через tool |
+| Assets/jobs | `bunker.module.jobs/v1` включается только manifest `data_plane`, имеет фиксированные `/assets`, `/jobs`, SSE/Range и owner-bound JWT | Фото и долгое VLM-определение проходят через assets/jobs с `Idempotency-Key`, не через синхронный tool |
+| UI views/commands | Дополнительные маршруты требуют точного объявления в `data_plane.views`/`commands`; views только `.read` scopes | Наблюдения читать через views, менять через commands; ACL повторять внутри модуля |
+| Backup/restore | `bunker.module.operations/v1` объявляется отдельно; backup/restore вызываются админом через Core и обрабатываются модулем | Не объявлять до реализации FG-16; stateful выпуск должен иметь оба метода, проверку snapshot и атомарный restore |
+
+Источники контракта в репозитории `bunker-ai`:
+`backend/internal/modruntime/manifest.go`,
+`backend/internal/modruntime/httpjson.go`,
+`contracts/module-jobs-v1.json`,
+`contracts/module-operations-v1.json` и
+`docs/foundation/MODULE_VIEW_ROUTES.md`.
+
+В Core есть расхождение: Go manifest loader принимает `operations` и
+`data_plane.views`/`commands`, а отдельная JSON Schema
+`backend/modules/schema/module-manifest-v1.schema.json` этих полей пока не
+описывает. В FG-05 проверять manifest через `cmd/module-validator`, не считать
+одну JSON Schema достаточной. Синхронизацию schema оформить отдельной задачей
+Core, без скрытого изменения его в этом репозитории.
+
+## Развитие manifest по этапам
+
+1. **FG-05:** отключенный draft заменяется реализованным `module.yaml` с
+   `/health/ready` и `fieldguide.capabilities`; включение возможно только после
+   теста auth и readiness. Пока нет persistent data, `operations` не объявлять.
+2. **FG-08:** добавить read tools `fieldguide.search` и
+   `fieldguide.find_procedure` после проверки цитат и safety gate. Их аргументы:
+   `query` (1-512 символов), опциональный `region_id` (до 64 символов),
+   `limit` (1-10). Результат: `items[]` с `source_id`, `edition`, `page_ref`,
+   `snippet`, `pack_version`, плюс `completeness` (`complete|partial|none`).
+   Любой item без проверяемой ссылки исключается. Отсутствие источника -
+   `items: []`, `completeness: none`, не выдуманный ответ.
+3. **FG-10:** добавить `data_plane.protocol: bunker.module.jobs/v1`,
+   `base_path: /v1`; `GET /observations`, `GET /observations/{observation-id}`
+   как views с `fieldguide.read`; `POST /observations`,
+   `PATCH /observations/{observation-id}` как commands с `fieldguide.edit`,
+   `DELETE /observations/{observation-id}` с `fieldguide.delete`.
+   Commands требуют idempotency key. Фото поступают через фиксированный
+   `POST /assets` + resumable content, идентификация - `POST /jobs`.
+4. **FG-13:** добавить read tool `fieldguide.suggest_recipe` после тестов:
+   вход - непустой `known_ingredients[]`, доступные `equipment[]`, ограничения;
+   выход - `recipes[]` с источником и `missing_ingredients[]`. Нельзя
+   превращать фото-гипотезу в подтвержденный ингредиент.
+5. **FG-16:** добавить `operations` с `backup` и `restore`, scope
+   `fieldguide.operations.backup|restore`, module base path `/v1/operations`.
+   State-changing admin routes требуют `Idempotency-Key`; restore также
+   `X-Bunker-Confirm-Module: fieldguide`. Миграции объявлять только с
+   `bunker.module.migrations/v1`, точной target revision и `reversible: true`.
+
+Права пользователя выдаются через Core module scopes. Обычный пользователь
+не получает их автоматически; `fieldguide.read`, `fieldguide.process`,
+`fieldguide.edit`, `fieldguide.delete` и `fieldguide.export` должны назначаться
+явно. Module endpoint без валидного caller token отказывает в доступе.
+
+## Граница с Geo и DataClerk
+
+FieldGuide не читает их базы и не получает их signing keys. Пользовательский
+orchestrator или Console вызывает Geo/DataClerk через их собственные Core
+маршруты и, если пользователь это разрешил, передает FieldGuide только
+ограниченные регион/координату либо ссылку на результат. Текущий token для
+`fieldguide` имеет audience `fieldguide` и не может служить пропуском в Geo
+или DataClerk. Прямые вызовы между модулями от имени пользователя отложены
+до отдельного протокола делегирования; отсутствие соседних модулей не должно
+ломать локальный справочник.
+
+Не публиковать `fieldguide.identify_observation` как синхронный agent tool:
+идентификация создает длительную job, а `http-json-v1` не передает ей
+идемпотентность из tool-call. Первое включение - через authenticated jobs
+маршрут, где Core уже требует `Idempotency-Key`.
