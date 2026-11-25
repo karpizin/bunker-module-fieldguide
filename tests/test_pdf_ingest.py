@@ -5,8 +5,11 @@ import json
 import shutil
 import tempfile
 import unittest
+from io import BytesIO
 from pathlib import Path
 
+from PIL import Image, ImageDraw, ImageFont
+from reportlab.lib.utils import ImageReader
 from reportlab.pdfgen import canvas
 
 from fieldguide.ingest import IngestError, build_index
@@ -25,16 +28,23 @@ class PDFIngestTests(unittest.TestCase):
         self.store = PackStore(self.root / "store")
         self.output = self.root / "pages.jsonl"
 
-    def _add_pdf(self, texts: list[str], declared_pages: int | None = None) -> None:
+    def _add_pdf(self, texts: list[str], declared_pages: int | None = None, image_only_pages: set[int] | None = None, language: str = "ru") -> None:
         pdf = self.source / "content" / "synthetic.pdf"
         document = canvas.Canvas(str(pdf), invariant=1, pageCompression=0)
-        for text in texts:
-            if text:
+        for index, text in enumerate(texts, 1):
+            if image_only_pages and index in image_only_pages:
+                image = Image.new("RGB", (1000, 300), "white")
+                ImageDraw.Draw(image).text((40, 80), text, fill="black", font=ImageFont.load_default(size=36))
+                buffer = BytesIO()
+                image.save(buffer, format="PNG")
+                document.drawImage(ImageReader(BytesIO(buffer.getvalue())), 72, 500, width=500, height=150)
+            elif text:
                 document.drawString(72, 720, text)
             document.showPage()
         document.save()
         manifest_path = self.source / "manifest.json"
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        manifest["language"] = language
         source = dict(manifest["sources"][0])
         source.update(source_id="synthetic-pdf", title="Synthetic two-page PDF", source_uri="urn:fieldguide:test:synthetic-pdf")
         manifest["sources"].append(source)
@@ -76,6 +86,32 @@ class PDFIngestTests(unittest.TestCase):
         self._add_pdf([""])
         self.store.install_and_activate(self.source)
         with self.assertRaisesRegex(IngestError, "no text layer"):
+            build_index(self.store, "synthetic-pack", self.output)
+        self.assertFalse(self.output.exists())
+
+    def test_english_image_only_pdf_uses_ocr(self) -> None:
+        self._add_pdf(["FIELDGUIDE OCR TEST"], image_only_pages={1}, language="en")
+        self.store.install_and_activate(self.source)
+        count, digest = build_index(self.store, "synthetic-pack", self.output)
+        records = [json.loads(line) for line in self.output.read_text(encoding="utf-8").splitlines()]
+        page = next(record for record in records if record["path"] == "content/synthetic.pdf")
+        self.assertEqual(page["extraction_method"], "pdf_ocr")
+        self.assertIn("FIELDGUIDE", page["text"])
+        self.assertIn("TEST", page["text"])
+        self.assertEqual(build_index(self.store, "synthetic-pack", self.output), (count, digest))
+
+    def test_mixed_pdf_pages_keep_methods_separate(self) -> None:
+        self._add_pdf(["Text layer", "FIELDGUIDE OCR TEST"], image_only_pages={2}, language="en")
+        self.store.install_and_activate(self.source)
+        build_index(self.store, "synthetic-pack", self.output)
+        records = [json.loads(line) for line in self.output.read_text(encoding="utf-8").splitlines()]
+        pages = [record for record in records if record["path"] == "content/synthetic.pdf"]
+        self.assertEqual([page["extraction_method"] for page in pages], ["pdf_text", "pdf_ocr"])
+
+    def test_blank_ocr_page_rejects_whole_index(self) -> None:
+        self._add_pdf([""], image_only_pages={1}, language="en")
+        self.store.install_and_activate(self.source)
+        with self.assertRaisesRegex(IngestError, "OCR returned empty"):
             build_index(self.store, "synthetic-pack", self.output)
         self.assertFalse(self.output.exists())
 

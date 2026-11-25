@@ -53,7 +53,47 @@ def _markdown_pages(text: str, expected_refs: list[str]) -> list[str]:
     return pages
 
 
-def _pdf_pages(raw: bytes, expected_refs: list[str]) -> list[str]:
+def _ocr_english(image: Path, label: str) -> str:
+    if not image.is_file() or not 0 < image.stat().st_size <= 12_000_000:
+        raise IngestError(f"{label} OCR image is missing or exceeds limit")
+    try:
+        result = subprocess.run(
+            ["tesseract", str(image), "stdout", "-l", "eng", "--psm", "6"],
+            capture_output=True, timeout=30, check=True,
+        )
+        text = result.stdout.decode("utf-8").strip()
+        if not text or len(text) > 100_000:
+            raise IngestError(f"{label} OCR returned empty or oversized text")
+        return text
+    except FileNotFoundError as exc:
+        raise IngestError("OCR requires Tesseract with English data") from exc
+    except subprocess.TimeoutExpired as exc:
+        raise IngestError(f"{label} OCR timed out") from exc
+    except subprocess.CalledProcessError as exc:
+        raise IngestError(f"{label} OCR failed") from exc
+    except UnicodeDecodeError as exc:
+        raise IngestError(f"{label} OCR returned invalid UTF-8") from exc
+
+
+def _pdf_ocr(document: Path, index: int, directory: Path, language: str) -> str:
+    if language != "en":
+        raise IngestError(f"PDF page {index} has no text layer; OCR for {language} is not supported")
+    image_base = directory / f"pdf-page-{index}"
+    try:
+        subprocess.run(
+            ["pdftoppm", "-f", str(index), "-l", str(index), "-singlefile", "-scale-to", "2000", "-gray", str(document), str(image_base)],
+            capture_output=True, timeout=20, check=True,
+        )
+    except FileNotFoundError as exc:
+        raise IngestError("PDF OCR requires Poppler pdftoppm") from exc
+    except subprocess.TimeoutExpired as exc:
+        raise IngestError(f"PDF page {index} rendering timed out") from exc
+    except subprocess.CalledProcessError as exc:
+        raise IngestError(f"PDF page {index} could not be rendered") from exc
+    return _ocr_english(image_base.with_suffix(".pgm"), f"PDF page {index}")
+
+
+def _pdf_pages(raw: bytes, expected_refs: list[str], language: str) -> list[tuple[str, str]]:
     try:
         from pypdf import PdfReader
     except ImportError as exc:
@@ -64,15 +104,20 @@ def _pdf_pages(raw: bytes, expected_refs: list[str]) -> list[str]:
             raise IngestError("encrypted PDF is not supported")
         if len(reader.pages) != len(expected_refs) or len(reader.pages) > 100:
             raise IngestError("PDF page count does not match manifest")
-        pages = []
-        for index, page in enumerate(reader.pages, 1):
-            text = (page.extract_text() or "").strip()
-            if not text:
-                raise IngestError(f"PDF page {index} has no text layer; OCR is not available yet")
-            if len(text) > 100_000:
-                raise IngestError(f"PDF page {index} text exceeds limit")
-            pages.append(text)
-        return pages
+        with tempfile.TemporaryDirectory(prefix="fieldguide-pdf-") as directory:
+            document = Path(directory) / "verified.pdf"
+            document.write_bytes(raw)
+            pages = []
+            for index, page in enumerate(reader.pages, 1):
+                text = (page.extract_text() or "").strip()
+                method = "pdf_text"
+                if not text:
+                    text = _pdf_ocr(document, index, Path(directory), language)
+                    method = "pdf_ocr"
+                if len(text) > 100_000:
+                    raise IngestError(f"PDF page {index} text exceeds limit")
+                pages.append((text, method))
+            return pages
     except IngestError:
         raise
     except Exception as exc:
@@ -88,24 +133,13 @@ def _djvu_ocr(document: Path, index: int, directory: Path, language: str) -> str
             ["ddjvu", "-format=ppm", "-size=2000x2000", f"-page={index}", str(document), str(image)],
             capture_output=True, timeout=20, check=True,
         )
-        if not image.is_file() or image.stat().st_size > 12_000_000:
-            raise IngestError(f"DjVu page {index} OCR image exceeds limit")
-        result = subprocess.run(
-            ["tesseract", str(image), "stdout", "-l", "eng", "--psm", "6"],
-            capture_output=True, timeout=30, check=True,
-        )
-        text = result.stdout.decode("utf-8").strip()
-        if not text or len(text) > 100_000:
-            raise IngestError(f"DjVu page {index} OCR returned empty or oversized text")
-        return text
+        return _ocr_english(image, f"DjVu page {index}")
     except FileNotFoundError as exc:
         raise IngestError("DjVu OCR requires ddjvu and Tesseract with English data") from exc
     except subprocess.TimeoutExpired as exc:
         raise IngestError(f"DjVu page {index} OCR timed out") from exc
     except subprocess.CalledProcessError as exc:
         raise IngestError(f"DjVu page {index} OCR failed") from exc
-    except UnicodeDecodeError as exc:
-        raise IngestError(f"DjVu page {index} OCR returned invalid UTF-8") from exc
 
 
 def _djvu_pages(raw: bytes, expected_refs: list[str], language: str) -> list[tuple[str, str]]:
@@ -164,7 +198,7 @@ def extract_pages(active: ActivePack) -> list[dict[str, Any]]:
                 raise IngestError("Markdown must be UTF-8") from exc
             pages = [(page, "markdown") for page in _markdown_pages(text, expected_refs)]
         elif entry["media_type"] == "application/pdf":
-            pages = [(page, "pdf_text") for page in _pdf_pages(raw, expected_refs)]
+            pages = _pdf_pages(raw, expected_refs, active.manifest["language"])
         elif entry["media_type"] == "image/vnd.djvu":
             pages = _djvu_pages(raw, expected_refs, active.manifest["language"])
         else:
