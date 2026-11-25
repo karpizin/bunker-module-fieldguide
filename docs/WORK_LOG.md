@@ -141,6 +141,7 @@
   сохраненной версии.
 - Проверка: 33 unit/HTTP/contract-теста, включая порчу копии, сбой
   `os.replace`, конфликт версии, изменение установленного файла и CLI smoke.
-  Коммит прохода: `feat: add verified FieldGuide test pack activation`.
+  Коммит прохода: `facab9f` (`feat: add verified FieldGuide test pack activation`).
+  GitHub Actions run `45670003010` завершился `success`.
   Следующая задача - FG-07, ingest и устойчивые цитаты. HTTP-сервис пока
   не использует хранилище, а пакеты сторонних авторов не допускаются.
