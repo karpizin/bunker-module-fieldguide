@@ -1,0 +1,34 @@
+{
+  "schema_version": "fieldguide.pack/v1",
+  "pack_id": "synthetic-pack",
+  "version": "0.1.0",
+  "language": "ru",
+  "regions": ["ZZ-TEST"],
+  "pack_scope": "test_only",
+  "sources": [
+    {
+      "source_id": "synthetic-card",
+      "title": "Синтетическая карточка для проверки пакета",
+      "author": "FieldGuide development team",
+      "edition": "2026-11-25 test fixture",
+      "source_uri": "urn:fieldguide:test:synthetic-card",
+      "rights_holder": "FieldGuide development team",
+      "license_id": "internal-test-only",
+      "attribution": "FieldGuide development team, synthetic test fixture",
+      "allowed_uses": ["test"],
+      "rights_basis": "original_test_fixture",
+      "rights_evidence": "Original synthetic text created for this repository; not approved for distribution or field advice.",
+      "reviewed_at": "2026-11-25"
+    }
+  ],
+  "files": [
+    {
+      "path": "content/synthetic-card.md",
+      "sha256": "0205e74522aeb308dad119751e6525ec104b7e87d51d730e15aac660be7c39e3",
+      "bytes": 309,
+      "media_type": "text/markdown",
+      "source_id": "synthetic-card",
+      "pages": [{"index": 1, "label": "Тестовая страница 1", "ref": "p1"}]
+    }
+  ]
+}

@@ -5,6 +5,7 @@ on:
     branches: [main]
     paths:
       - fieldguide/**
+      - fixtures/**
       - tests/**
       - scripts/**
       - requirements-test.txt
@@ -15,6 +16,7 @@ on:
   pull_request:
     paths:
       - fieldguide/**
+      - fixtures/**
       - tests/**
       - scripts/**
       - requirements-test.txt

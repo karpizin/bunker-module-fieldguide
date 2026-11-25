@@ -5,6 +5,7 @@ tests
 docs
 contracts
 scripts
+fixtures
 *.py[cod]
 *.torrent
 *.pdf
