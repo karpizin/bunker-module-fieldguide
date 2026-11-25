@@ -66,3 +66,5 @@ jobs:
         run: docker build -t bunker-fieldguide:smoke .
       - name: Offline container smoke
         run: bash scripts/offline-smoke.sh bunker-fieldguide:smoke
+      - name: Offline multiformat ingest smoke
+        run: python3 scripts/offline-ingest-smoke.py bunker-fieldguide:smoke
