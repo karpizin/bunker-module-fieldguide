@@ -124,6 +124,7 @@
   пример; `python3 -m unittest discover -s tests -v` проходит 21 тест,
   в том числе подмену содержимого, симлинк, выход за каталог, лишний файл,
   неверную страницу и неразрешенное распространение. Коммит прохода:
-  `feat: validate synthetic FieldGuide knowledge packs`.
+  `95851cf` (`feat: validate synthetic FieldGuide knowledge packs`).
+  GitHub Actions run `45666110071` завершился `success`.
 - Следующий шаг - FG-06b: установка и активация только после повторной
   проверки копии. До этого пакет не виден пользователям модуля.
