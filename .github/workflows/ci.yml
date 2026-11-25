@@ -1,0 +1,46 @@
+name: fieldguide-ci
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - fieldguide/**
+      - tests/**
+      - scripts/**
+      - requirements-test.txt
+      - module.yaml
+      - Dockerfile
+      - .dockerignore
+      - .github/workflows/ci.yml
+  pull_request:
+    paths:
+      - fieldguide/**
+      - tests/**
+      - scripts/**
+      - requirements-test.txt
+      - module.yaml
+      - Dockerfile
+      - .dockerignore
+      - .github/workflows/ci.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fieldguide-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - name: Install test-only manifest parser
+        run: python3 -m pip install -r requirements-test.txt
+      - name: Unit and HTTP smoke
+        run: python3 -m unittest discover -s tests -v
+      - name: Build container
+        run: docker build -t bunker-fieldguide:smoke .
+      - name: Offline container smoke
+        run: bash scripts/offline-smoke.sh bunker-fieldguide:smoke

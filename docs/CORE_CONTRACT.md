@@ -1,8 +1,8 @@
 # FieldGuide / Bunker Core: контракт подключения
 
-**Срез:** 25 ноября 2026 года, Core `0.4.11`. Это проверенный проект
-интеграции, не работающий module endpoint. [Отключенный draft manifest](../contracts/fieldguide.module.draft.yaml)
-валидируется текущим Core; включать его до FG-05 нельзя.
+**Срез:** 25 ноября 2026 года, Core `0.4.11`. Минимальный endpoint
+существует, но [manifest](../module.yaml) остается отключенным: полезных
+функций и проверенного корпуса еще нет. Включать его до полной приемки нельзя.
 
 ## Что подтвердил текущий Core
 
@@ -31,9 +31,9 @@ Core, без скрытого изменения его в этом репози
 
 ## Развитие manifest по этапам
 
-1. **FG-05:** отключенный draft заменяется реализованным `module.yaml` с
-   `/health/ready` и `fieldguide.capabilities`; включение возможно только после
-   теста auth и readiness. Пока нет persistent data, `operations` не объявлять.
+1. **FG-05:** реализован отключенный `module.yaml` с `/health/ready` и
+   `fieldguide.capabilities`; auth, readiness и офлайн-старт проверяются
+   тестами. Пока нет persistent data, `operations` не объявлены.
 2. **FG-08:** добавить read tools `fieldguide.search` и
    `fieldguide.find_procedure` после проверки цитат и safety gate. Их аргументы:
    `query` (1-512 символов), опциональный `region_id` (до 64 символов),
@@ -78,3 +78,10 @@ orchestrator или Console вызывает Geo/DataClerk через их со�
 идентификация создает длительную job, а `http-json-v1` не передает ей
 идемпотентность из tool-call. Первое включение - через authenticated jobs
 маршрут, где Core уже требует `Idempotency-Key`.
+
+Локальная проверка Core: `go run ./cmd/module-validator --core-version 0.4.11
+/path/to/bunker-module-fieldguide/module.yaml` из `bunker-ai/backend`.
+CI модуля не пытается читать приватный Core через ограниченный токен Actions:
+он проверяет поля manifest локальным contract smoke, unit/HTTP-тесты и
+контейнер без сети. Повторять Go-валидацию при изменении manifest и перед
+включением в конкретную версию Core обязательно.

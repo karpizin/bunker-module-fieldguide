@@ -1,0 +1,16 @@
+.git
+.github
+__pycache__
+tests
+docs
+contracts
+scripts
+*.py[cod]
+*.torrent
+*.pdf
+*.djvu
+*.chm
+*.epub
+data
+models
+corpus

@@ -1,4 +1,4 @@
-# Contract fixture only. FG-05 must implement the endpoint before enabling it.
+# Bootstrap service only. Enable after knowledge packs and E2E acceptance.
 schema_version: bunker.module/v1
 id: fieldguide
 version: 0.0.1
