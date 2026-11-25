@@ -1,0 +1,11 @@
+.DS_Store
+*.log
+tmp/
+data/
+models/
+corpus/
+*.torrent
+*.pdf
+*.djvu
+*.chm
+*.epub
