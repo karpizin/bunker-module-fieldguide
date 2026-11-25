@@ -7,6 +7,7 @@ import hashlib
 import json
 import os
 import re
+import subprocess
 import sys
 import tempfile
 from io import BytesIO
@@ -78,6 +79,43 @@ def _pdf_pages(raw: bytes, expected_refs: list[str]) -> list[str]:
         raise IngestError("PDF could not be parsed safely") from exc
 
 
+def _djvu_pages(raw: bytes, expected_refs: list[str]) -> list[str]:
+    with tempfile.TemporaryDirectory(prefix="fieldguide-djvu-") as directory:
+        document = Path(directory) / "verified.djvu"
+        document.write_bytes(raw)
+        try:
+            count_result = subprocess.run(
+                ["djvused", str(document), "-e", "n"],
+                capture_output=True, text=True, timeout=10, check=True,
+            )
+            count = int(count_result.stdout.strip())
+            if count != len(expected_refs) or count > 100:
+                raise IngestError("DjVu page count does not match manifest")
+            pages = []
+            for index in range(1, count + 1):
+                result = subprocess.run(
+                    ["djvutxt", f"--page={index}", str(document)],
+                    capture_output=True, timeout=10, check=True,
+                )
+                text = result.stdout.decode("utf-8").strip()
+                if not text:
+                    raise IngestError(f"DjVu page {index} has no text layer; OCR is not available yet")
+                if len(text) > 100_000:
+                    raise IngestError(f"DjVu page {index} text exceeds limit")
+                pages.append(text)
+            return pages
+        except IngestError:
+            raise
+        except FileNotFoundError as exc:
+            raise IngestError("DjVuLibre tools are unavailable") from exc
+        except subprocess.TimeoutExpired as exc:
+            raise IngestError("DjVu extraction timed out") from exc
+        except subprocess.CalledProcessError as exc:
+            raise IngestError("DjVu could not be parsed safely") from exc
+        except (ValueError, UnicodeDecodeError) as exc:
+            raise IngestError("DjVu returned invalid page text or count") from exc
+
+
 def extract_pages(active: ActivePack) -> list[dict[str, Any]]:
     if active.manifest["pack_scope"] != "test_only":
         raise IngestError("only test packs can be indexed")
@@ -98,6 +136,9 @@ def extract_pages(active: ActivePack) -> list[dict[str, Any]]:
         elif entry["media_type"] == "application/pdf":
             pages = _pdf_pages(raw, expected_refs)
             extraction_method = "pdf_text"
+        elif entry["media_type"] == "image/vnd.djvu":
+            pages = _djvu_pages(raw, expected_refs)
+            extraction_method = "djvu_text"
         else:
             raise IngestError("unsupported ingest media type")
         source = sources[entry["source_id"]]

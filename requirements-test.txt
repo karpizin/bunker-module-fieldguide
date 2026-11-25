@@ -1,3 +1,4 @@
 -r requirements-ingest.txt
 PyYAML==6.0.3
 reportlab==5.1.1
+Pillow==13.0.0
