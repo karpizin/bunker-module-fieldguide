@@ -93,3 +93,20 @@
 - Проверка: `python3 -m unittest discover -s tests -v` (9 тестов, включая
   неверную подпись, audience, expiry, scope и аргументы). Коммит прохода:
   `feat: add FieldGuide bootstrap service`. Следующий шаг - FG-05b.
+
+### Проход FG-05b
+
+- FG-01b остается заблокированной: `aria2c` продолжает загрузку. После
+  предыдущего прохода завершились файлы Вишневского и Василькова, но не вся
+  очередь; к исследовательскому корпусу модуля они не подключены.
+- Draft manifest заменен отключенным `module.yaml`; добавлены контейнер без
+  runtime-зависимостей, offline smoke (`--network none`), contract-тесты
+  полей manifest и CI. Приватный Core недоступен стандартному токену CI,
+  поэтому Go validator запускается отдельным локальным gate.
+- Проверки: 11 unit/HTTP/manifest-тестов прошли; Core validator `0.4.11`
+  принял `module.yaml` (1 tool); `docker build --pull=false --network=none`
+  и offline smoke прошли. GitHub Actions run `45662693134` завершился
+  `success` для коммита `9d8e4c7`. Рабочий контейнер после smoke удален.
+- Коммит реализации: `9d8e4c7` (`build: package FieldGuide bootstrap and
+  offline smoke`). Этот журнал - отдельный docs-коммит. Следующая задача -
+  FG-06, формат разрешенного тестового пакета знаний.
