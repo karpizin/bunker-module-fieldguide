@@ -174,6 +174,7 @@
   цитата; пустые, поврежденные и не совпадающие с manifest PDF отклоняются.
 - Проверка: 48 unit/HTTP/contract-тестов в Python 3.12, в том числе
   воспроизводимость индекса после повторной сборки. Коммит прохода:
-  `feat: extract cited pages from synthetic PDFs`.
+  `8bd3dfd` (`feat: extract cited pages from synthetic PDFs`). GitHub Actions
+  run `45677648884` завершился `success`.
 - Следующий шаг - FG-07b2 (DjVu). PDF-библиотека пока не включена в образ,
   OCR и пользовательский поиск отсутствуют; это не готовый ingest-сервис.
