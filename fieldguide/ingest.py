@@ -1,4 +1,4 @@
-"""Deterministic page index for verified Markdown test packs."""
+"""Deterministic page index for verified test packs."""
 
 from __future__ import annotations
 
@@ -79,7 +79,36 @@ def _pdf_pages(raw: bytes, expected_refs: list[str]) -> list[str]:
         raise IngestError("PDF could not be parsed safely") from exc
 
 
-def _djvu_pages(raw: bytes, expected_refs: list[str]) -> list[str]:
+def _djvu_ocr(document: Path, index: int, directory: Path, language: str) -> str:
+    if language != "en":
+        raise IngestError(f"DjVu page {index} has no text layer; OCR for {language} is not supported")
+    image = directory / f"page-{index}.ppm"
+    try:
+        subprocess.run(
+            ["ddjvu", "-format=ppm", "-size=2000x2000", f"-page={index}", str(document), str(image)],
+            capture_output=True, timeout=20, check=True,
+        )
+        if not image.is_file() or image.stat().st_size > 12_000_000:
+            raise IngestError(f"DjVu page {index} OCR image exceeds limit")
+        result = subprocess.run(
+            ["tesseract", str(image), "stdout", "-l", "eng", "--psm", "6"],
+            capture_output=True, timeout=30, check=True,
+        )
+        text = result.stdout.decode("utf-8").strip()
+        if not text or len(text) > 100_000:
+            raise IngestError(f"DjVu page {index} OCR returned empty or oversized text")
+        return text
+    except FileNotFoundError as exc:
+        raise IngestError("DjVu OCR requires ddjvu and Tesseract with English data") from exc
+    except subprocess.TimeoutExpired as exc:
+        raise IngestError(f"DjVu page {index} OCR timed out") from exc
+    except subprocess.CalledProcessError as exc:
+        raise IngestError(f"DjVu page {index} OCR failed") from exc
+    except UnicodeDecodeError as exc:
+        raise IngestError(f"DjVu page {index} OCR returned invalid UTF-8") from exc
+
+
+def _djvu_pages(raw: bytes, expected_refs: list[str], language: str) -> list[tuple[str, str]]:
     with tempfile.TemporaryDirectory(prefix="fieldguide-djvu-") as directory:
         document = Path(directory) / "verified.djvu"
         document.write_bytes(raw)
@@ -98,11 +127,13 @@ def _djvu_pages(raw: bytes, expected_refs: list[str]) -> list[str]:
                     capture_output=True, timeout=10, check=True,
                 )
                 text = result.stdout.decode("utf-8").strip()
+                method = "djvu_text"
                 if not text:
-                    raise IngestError(f"DjVu page {index} has no text layer; OCR is not available yet")
+                    text = _djvu_ocr(document, index, Path(directory), language)
+                    method = "djvu_ocr"
                 if len(text) > 100_000:
                     raise IngestError(f"DjVu page {index} text exceeds limit")
-                pages.append(text)
+                pages.append((text, method))
             return pages
         except IngestError:
             raise
@@ -131,18 +162,15 @@ def extract_pages(active: ActivePack) -> list[dict[str, Any]]:
                 text = raw.decode("utf-8")
             except UnicodeDecodeError as exc:
                 raise IngestError("Markdown must be UTF-8") from exc
-            pages = _markdown_pages(text, expected_refs)
-            extraction_method = "markdown"
+            pages = [(page, "markdown") for page in _markdown_pages(text, expected_refs)]
         elif entry["media_type"] == "application/pdf":
-            pages = _pdf_pages(raw, expected_refs)
-            extraction_method = "pdf_text"
+            pages = [(page, "pdf_text") for page in _pdf_pages(raw, expected_refs)]
         elif entry["media_type"] == "image/vnd.djvu":
-            pages = _djvu_pages(raw, expected_refs)
-            extraction_method = "djvu_text"
+            pages = _djvu_pages(raw, expected_refs, active.manifest["language"])
         else:
             raise IngestError("unsupported ingest media type")
         source = sources[entry["source_id"]]
-        for page_meta, page_text in zip(entry["pages"], pages):
+        for page_meta, (page_text, extraction_method) in zip(entry["pages"], pages):
             output.append({
                 "schema_version": "fieldguide.page-index/v1",
                 "citation_id": f"{active.pack_id}@{active.version}:{entry['path']}#{page_meta['ref']}",
