@@ -21,6 +21,12 @@ if [[ "$ready" != 1 ]]; then
 fi
 
 docker exec "$container" python -c 'import pypdf; assert pypdf.__version__ == "7.1.1"'
+docker exec -i "$container" python - <<'PY'
+import shutil
+
+for executable in ("pdftoppm", "djvused", "djvutxt", "ddjvu", "tesseract"):
+    assert shutil.which(executable), f"missing document tool: {executable}"
+PY
 
 docker exec -i "$container" python - <<'PY'
 import base64

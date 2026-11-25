@@ -6,6 +6,10 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     FIELDGUIDE_LISTEN_PORT=8099
 
 RUN addgroup -S fieldguide && adduser -S -G fieldguide fieldguide
+RUN apk add --no-cache \
+    djvulibre=3.5.30-r0 \
+    poppler-utils=25.12.0-r1 \
+    tesseract-ocr=5.5.2-r0
 WORKDIR /app
 COPY requirements-ingest.txt /app/requirements-ingest.txt
 RUN pip install --no-cache-dir --require-hashes --only-binary=:all: -r /app/requirements-ingest.txt
