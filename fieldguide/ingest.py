@@ -1,0 +1,132 @@
+"""Deterministic page index for verified Markdown test packs."""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import re
+import sys
+import tempfile
+from pathlib import Path
+from typing import Any
+
+from .packs import PackError
+from .store import ActivePack, PackStore
+
+PAGE_MARKER = re.compile(r"<!-- fieldguide-page: (p[1-9][0-9]*) -->")
+
+
+class IngestError(ValueError):
+    """An active pack cannot be indexed without losing citation integrity."""
+
+
+def _markdown_pages(text: str, expected_refs: list[str]) -> list[str]:
+    if "\x00" in text:
+        raise IngestError("Markdown contains a NUL byte")
+    lines = text.replace("\r\n", "\n").splitlines(keepends=True)
+    markers: list[tuple[int, str]] = []
+    for index, line in enumerate(lines):
+        if line.startswith("<!-- fieldguide-page:"):
+            match = PAGE_MARKER.fullmatch(line.strip())
+            if match is None:
+                raise IngestError("malformed page marker")
+            markers.append((index, match.group(1)))
+    if not markers:
+        if len(expected_refs) != 1 or not text.strip():
+            raise IngestError("multi-page Markdown requires page markers")
+        return [text.strip()]
+    if "".join(lines[: markers[0][0]]).strip():
+        raise IngestError("content before first page marker")
+    if [reference for _, reference in markers] != expected_refs:
+        raise IngestError("page markers do not match manifest")
+    pages = []
+    for marker_index, (line_index, _) in enumerate(markers):
+        next_line = markers[marker_index + 1][0] if marker_index + 1 < len(markers) else len(lines)
+        page = "".join(lines[line_index + 1 : next_line]).strip()
+        if not page:
+            raise IngestError("page content is empty")
+        pages.append(page)
+    return pages
+
+
+def extract_pages(active: ActivePack) -> list[dict[str, Any]]:
+    if active.manifest["pack_scope"] != "test_only":
+        raise IngestError("only test packs can be indexed")
+    sources = {source["source_id"]: source for source in active.manifest["sources"]}
+    output: list[dict[str, Any]] = []
+    for entry in sorted(active.manifest["files"], key=lambda item: item["path"]):
+        if entry["media_type"] != "text/markdown":
+            raise IngestError("only Markdown is supported by this ingest stage")
+        raw = active.directory.joinpath(*entry["path"].split("/")).read_bytes()
+        if len(raw) != entry["bytes"] or hashlib.sha256(raw).hexdigest() != entry["sha256"]:
+            raise IngestError("source file changed during indexing")
+        try:
+            text = raw.decode("utf-8")
+        except UnicodeDecodeError as exc:
+            raise IngestError("Markdown must be UTF-8") from exc
+        pages = _markdown_pages(text, [page["ref"] for page in entry["pages"]])
+        source = sources[entry["source_id"]]
+        for page_meta, page_text in zip(entry["pages"], pages):
+            output.append({
+                "schema_version": "fieldguide.page-index/v1",
+                "citation_id": f"{active.pack_id}@{active.version}:{entry['path']}#{page_meta['ref']}",
+                "pack_id": active.pack_id,
+                "pack_version": active.version,
+                "language": active.manifest["language"],
+                "regions": active.manifest["regions"],
+                "source_id": source["source_id"],
+                "source_title": source["title"],
+                "source_uri": source["source_uri"],
+                "path": entry["path"],
+                "page_ref": page_meta["ref"],
+                "page_label": page_meta["label"],
+                "content_sha256": entry["sha256"],
+                "text": page_text,
+            })
+    return output
+
+
+def build_index(store: PackStore, pack_id: str, destination: Path) -> tuple[int, str]:
+    active = store.get_active(pack_id)
+    if active is None:
+        raise IngestError("pack is not active")
+    records = extract_pages(active)
+    if not records:
+        raise IngestError("active pack has no pages")
+    destination = Path(destination)
+    if active.directory.resolve() == destination.resolve() or active.directory.resolve() in destination.resolve().parents:
+        raise IngestError("index output cannot be inside the active pack")
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    temporary: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=destination.parent, prefix=".page-index-", delete=False) as handle:
+            temporary = Path(handle.name)
+            for record in records:
+                handle.write(json.dumps(record, ensure_ascii=False, sort_keys=True, separators=(",", ":")) + "\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temporary, destination)
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
+    return len(records), hashlib.sha256(destination.read_bytes()).hexdigest()
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Build a deterministic index from an active test pack")
+    parser.add_argument("--store", required=True, type=Path)
+    parser.add_argument("--pack", required=True)
+    parser.add_argument("--output", required=True, type=Path)
+    args = parser.parse_args()
+    try:
+        count, digest = build_index(PackStore(args.store), args.pack, args.output)
+    except (IngestError, OSError, PackError) as exc:
+        print(f"ingest failed: {exc}", file=sys.stderr)
+        raise SystemExit(1) from exc
+    print(f"indexed {count} pages; sha256={digest}")
+
+
+if __name__ == "__main__":
+    main()
