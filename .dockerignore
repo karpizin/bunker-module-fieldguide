@@ -5,6 +5,7 @@ tests
 docs
 contracts
 scripts
+!scripts/install-tessdata.py
 fixtures
 *.py[cod]
 *.torrent
