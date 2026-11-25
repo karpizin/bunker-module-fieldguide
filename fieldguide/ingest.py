@@ -53,12 +53,18 @@ def _markdown_pages(text: str, expected_refs: list[str]) -> list[str]:
     return pages
 
 
-def _ocr_english(image: Path, label: str) -> str:
+OCR_LANGUAGES = {"en": "eng", "ru": "rus"}
+
+
+def _ocr_image(image: Path, label: str, language: str) -> str:
+    ocr_language = OCR_LANGUAGES.get(language)
+    if ocr_language is None:
+        raise IngestError(f"{label} OCR for {language} is not supported")
     if not image.is_file() or not 0 < image.stat().st_size <= 12_000_000:
         raise IngestError(f"{label} OCR image is missing or exceeds limit")
     try:
         result = subprocess.run(
-            ["tesseract", str(image), "stdout", "-l", "eng", "--psm", "6"],
+            ["tesseract", str(image), "stdout", "-l", ocr_language, "--oem", "1", "--psm", "6"],
             capture_output=True, timeout=30, check=True,
         )
         text = result.stdout.decode("utf-8").strip()
@@ -66,7 +72,7 @@ def _ocr_english(image: Path, label: str) -> str:
             raise IngestError(f"{label} OCR returned empty or oversized text")
         return text
     except FileNotFoundError as exc:
-        raise IngestError("OCR requires Tesseract with English data") from exc
+        raise IngestError("OCR requires Tesseract and the selected language data") from exc
     except subprocess.TimeoutExpired as exc:
         raise IngestError(f"{label} OCR timed out") from exc
     except subprocess.CalledProcessError as exc:
@@ -76,7 +82,7 @@ def _ocr_english(image: Path, label: str) -> str:
 
 
 def _pdf_ocr(document: Path, index: int, directory: Path, language: str) -> str:
-    if language != "en":
+    if language not in OCR_LANGUAGES:
         raise IngestError(f"PDF page {index} has no text layer; OCR for {language} is not supported")
     image_base = directory / f"pdf-page-{index}"
     try:
@@ -90,7 +96,7 @@ def _pdf_ocr(document: Path, index: int, directory: Path, language: str) -> str:
         raise IngestError(f"PDF page {index} rendering timed out") from exc
     except subprocess.CalledProcessError as exc:
         raise IngestError(f"PDF page {index} could not be rendered") from exc
-    return _ocr_english(image_base.with_suffix(".pgm"), f"PDF page {index}")
+    return _ocr_image(image_base.with_suffix(".pgm"), f"PDF page {index}", language)
 
 
 def _pdf_pages(raw: bytes, expected_refs: list[str], language: str) -> list[tuple[str, str]]:
@@ -125,7 +131,7 @@ def _pdf_pages(raw: bytes, expected_refs: list[str], language: str) -> list[tupl
 
 
 def _djvu_ocr(document: Path, index: int, directory: Path, language: str) -> str:
-    if language != "en":
+    if language not in OCR_LANGUAGES:
         raise IngestError(f"DjVu page {index} has no text layer; OCR for {language} is not supported")
     image = directory / f"page-{index}.ppm"
     try:
@@ -133,7 +139,7 @@ def _djvu_ocr(document: Path, index: int, directory: Path, language: str) -> str
             ["ddjvu", "-format=ppm", "-size=2000x2000", f"-page={index}", str(document), str(image)],
             capture_output=True, timeout=20, check=True,
         )
-        return _ocr_english(image, f"DjVu page {index}")
+        return _ocr_image(image, f"DjVu page {index}", language)
     except FileNotFoundError as exc:
         raise IngestError("DjVu OCR requires ddjvu and Tesseract with English data") from exc
     except subprocess.TimeoutExpired as exc:

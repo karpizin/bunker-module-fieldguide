@@ -2,11 +2,13 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import shutil
 import tempfile
 import unittest
 from io import BytesIO
 from pathlib import Path
+from unittest.mock import patch
 
 from PIL import Image, ImageDraw, ImageFont
 from reportlab.lib.utils import ImageReader
@@ -16,6 +18,18 @@ from fieldguide.ingest import IngestError, build_index
 from fieldguide.store import PackStore
 
 FIXTURE = Path(__file__).resolve().parents[1] / "fixtures" / "synthetic-pack"
+
+
+def _image_font(text: str) -> ImageFont.FreeTypeFont:
+    if any(ord(character) > 127 for character in text):
+        for path in (
+            "/System/Library/Fonts/Supplemental/Arial.ttf",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        ):
+            if Path(path).is_file():
+                return ImageFont.truetype(path, 48)
+        raise RuntimeError("Cyrillic test font is unavailable")
+    return ImageFont.load_default(size=36)
 
 
 class PDFIngestTests(unittest.TestCase):
@@ -34,7 +48,7 @@ class PDFIngestTests(unittest.TestCase):
         for index, text in enumerate(texts, 1):
             if image_only_pages and index in image_only_pages:
                 image = Image.new("RGB", (1000, 300), "white")
-                ImageDraw.Draw(image).text((40, 80), text, fill="black", font=ImageFont.load_default(size=36))
+                ImageDraw.Draw(image).text((40, 80), text, fill="black", font=_image_font(text))
                 buffer = BytesIO()
                 image.save(buffer, format="PNG")
                 document.drawImage(ImageReader(BytesIO(buffer.getvalue())), 72, 500, width=500, height=150)
@@ -82,10 +96,10 @@ class PDFIngestTests(unittest.TestCase):
             build_index(self.store, "synthetic-pack", self.output)
         self.assertFalse(self.output.exists())
 
-    def test_image_only_pdf_is_not_silently_indexed(self) -> None:
+    def test_blank_pdf_is_not_silently_indexed(self) -> None:
         self._add_pdf([""])
         self.store.install_and_activate(self.source)
-        with self.assertRaisesRegex(IngestError, "no text layer"):
+        with self.assertRaisesRegex(IngestError, "OCR returned empty"):
             build_index(self.store, "synthetic-pack", self.output)
         self.assertFalse(self.output.exists())
 
@@ -107,6 +121,25 @@ class PDFIngestTests(unittest.TestCase):
         records = [json.loads(line) for line in self.output.read_text(encoding="utf-8").splitlines()]
         pages = [record for record in records if record["path"] == "content/synthetic.pdf"]
         self.assertEqual([page["extraction_method"] for page in pages], ["pdf_text", "pdf_ocr"])
+
+    def test_russian_image_only_pdf_uses_russian_ocr(self) -> None:
+        self._add_pdf(["ГРИБЫ КАРТА"], image_only_pages={1}, language="ru")
+        self.store.install_and_activate(self.source)
+        build_index(self.store, "synthetic-pack", self.output)
+        records = [json.loads(line) for line in self.output.read_text(encoding="utf-8").splitlines()]
+        page = next(record for record in records if record["path"] == "content/synthetic.pdf")
+        self.assertEqual(page["extraction_method"], "pdf_ocr")
+        self.assertIn("ГРИБЫ", page["text"])
+        self.assertIn("КАРТА", page["text"])
+
+    def test_missing_russian_data_rejects_index(self) -> None:
+        self._add_pdf(["ГРИБЫ КАРТА"], image_only_pages={1}, language="ru")
+        self.store.install_and_activate(self.source)
+        with tempfile.TemporaryDirectory() as empty_tessdata:
+            with patch.dict(os.environ, {"TESSDATA_PREFIX": empty_tessdata}):
+                with self.assertRaisesRegex(IngestError, "OCR failed"):
+                    build_index(self.store, "synthetic-pack", self.output)
+        self.assertFalse(self.output.exists())
 
     def test_blank_ocr_page_rejects_whole_index(self) -> None:
         self._add_pdf([""], image_only_pages={1}, language="en")

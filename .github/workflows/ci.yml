@@ -46,7 +46,18 @@ jobs:
       - name: Install test-only manifest parser
         run: python3 -m pip install -r requirements-test.txt
       - name: Install document rendering and English OCR test tools
-        run: sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends djvulibre-bin poppler-utils tesseract-ocr tesseract-ocr-eng
+        run: sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends djvulibre-bin poppler-utils tesseract-ocr tesseract-ocr-eng fonts-dejavu-core
+      - name: Verify pinned Russian OCR data for tests
+        run: |
+          mkdir -p "$RUNNER_TEMP/fieldguide-tessdata"
+          curl --fail --location --retry 3 --silent --show-error \
+            https://raw.githubusercontent.com/tesseract-ocr/tessdata_fast/87416418657359cb625c412a48b6e1d6d41c29bd/rus.traineddata \
+            --output "$RUNNER_TEMP/fieldguide-tessdata/rus.traineddata"
+          printf 'e16e5e036cce1d9ec2b00063cf8b54472625b9e14d893a169e2b0dedeb4df225  %s\n' \
+            "$RUNNER_TEMP/fieldguide-tessdata/rus.traineddata" | sha256sum --check
+          ln -s "$(dpkg -L tesseract-ocr-eng | grep '/eng.traineddata$')" \
+            "$RUNNER_TEMP/fieldguide-tessdata/eng.traineddata"
+          echo "TESSDATA_PREFIX=$RUNNER_TEMP/fieldguide-tessdata" >> "$GITHUB_ENV"
       - name: Unit and HTTP smoke
         run: python3 -m unittest discover -s tests -v
       - name: Build container

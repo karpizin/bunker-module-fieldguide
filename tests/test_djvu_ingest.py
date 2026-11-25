@@ -17,6 +17,18 @@ from fieldguide.store import PackStore
 FIXTURE = Path(__file__).resolve().parents[1] / "fixtures" / "synthetic-pack"
 
 
+def _image_font(text: str) -> ImageFont.FreeTypeFont:
+    if any(ord(character) > 127 for character in text):
+        for path in (
+            "/System/Library/Fonts/Supplemental/Arial.ttf",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        ):
+            if Path(path).is_file():
+                return ImageFont.truetype(path, 48)
+        raise RuntimeError("Cyrillic test font is unavailable")
+    return ImageFont.load_default(size=36)
+
+
 class DjVuIngestTests(unittest.TestCase):
     def setUp(self) -> None:
         self.temp = tempfile.TemporaryDirectory()
@@ -31,7 +43,7 @@ class DjVuIngestTests(unittest.TestCase):
         page_files = []
         for index, text in enumerate(texts, 1):
             image = Image.new("RGB", (1000, 300), "white")
-            ImageDraw.Draw(image).text((40, 80), text, fill="black", font=ImageFont.load_default(size=36))
+            ImageDraw.Draw(image).text((40, 80), text, fill="black", font=_image_font(text))
             ppm = self.root / f"page-{index}.ppm"
             image.save(ppm, format="PPM")
             page = self.root / f"page-{index}.djvu"
@@ -78,11 +90,21 @@ class DjVuIngestTests(unittest.TestCase):
         self.assertEqual(build_index(self.store, "synthetic-pack", self.output), (count, digest))
 
     def test_missing_text_layer_is_not_silently_indexed(self) -> None:
-        self._add_djvu(["Image only"], with_text_layer=False)
+        self._add_djvu([""], with_text_layer=False)
         self.store.install_and_activate(self.source)
-        with self.assertRaisesRegex(IngestError, "OCR for ru is not supported"):
+        with self.assertRaisesRegex(IngestError, "OCR returned empty"):
             build_index(self.store, "synthetic-pack", self.output)
         self.assertFalse(self.output.exists())
+
+    def test_russian_image_only_page_uses_russian_ocr(self) -> None:
+        self._add_djvu(["ГРИБЫ КАРТА"], with_text_layer=False, language="ru")
+        self.store.install_and_activate(self.source)
+        build_index(self.store, "synthetic-pack", self.output)
+        records = [json.loads(line) for line in self.output.read_text(encoding="utf-8").splitlines()]
+        page = next(record for record in records if record["path"] == "content/synthetic.djvu")
+        self.assertEqual(page["extraction_method"], "djvu_ocr")
+        self.assertIn("ГРИБЫ", page["text"])
+        self.assertIn("КАРТА", page["text"])
 
     def test_english_image_only_page_uses_ocr(self) -> None:
         self._add_djvu(["FIELDGUIDE OCR TEST"], with_text_layer=False, language="en")
