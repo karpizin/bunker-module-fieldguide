@@ -9,6 +9,7 @@ import os
 import re
 import sys
 import tempfile
+from io import BytesIO
 from pathlib import Path
 from typing import Any
 
@@ -51,22 +52,54 @@ def _markdown_pages(text: str, expected_refs: list[str]) -> list[str]:
     return pages
 
 
+def _pdf_pages(raw: bytes, expected_refs: list[str]) -> list[str]:
+    try:
+        from pypdf import PdfReader
+    except ImportError as exc:
+        raise IngestError("PDF ingest requires the pinned pypdf dependency") from exc
+    try:
+        reader = PdfReader(BytesIO(raw), strict=True)
+        if reader.is_encrypted:
+            raise IngestError("encrypted PDF is not supported")
+        if len(reader.pages) != len(expected_refs) or len(reader.pages) > 100:
+            raise IngestError("PDF page count does not match manifest")
+        pages = []
+        for index, page in enumerate(reader.pages, 1):
+            text = (page.extract_text() or "").strip()
+            if not text:
+                raise IngestError(f"PDF page {index} has no text layer; OCR is not available yet")
+            if len(text) > 100_000:
+                raise IngestError(f"PDF page {index} text exceeds limit")
+            pages.append(text)
+        return pages
+    except IngestError:
+        raise
+    except Exception as exc:
+        raise IngestError("PDF could not be parsed safely") from exc
+
+
 def extract_pages(active: ActivePack) -> list[dict[str, Any]]:
     if active.manifest["pack_scope"] != "test_only":
         raise IngestError("only test packs can be indexed")
     sources = {source["source_id"]: source for source in active.manifest["sources"]}
     output: list[dict[str, Any]] = []
     for entry in sorted(active.manifest["files"], key=lambda item: item["path"]):
-        if entry["media_type"] != "text/markdown":
-            raise IngestError("only Markdown is supported by this ingest stage")
         raw = active.directory.joinpath(*entry["path"].split("/")).read_bytes()
         if len(raw) != entry["bytes"] or hashlib.sha256(raw).hexdigest() != entry["sha256"]:
             raise IngestError("source file changed during indexing")
-        try:
-            text = raw.decode("utf-8")
-        except UnicodeDecodeError as exc:
-            raise IngestError("Markdown must be UTF-8") from exc
-        pages = _markdown_pages(text, [page["ref"] for page in entry["pages"]])
+        expected_refs = [page["ref"] for page in entry["pages"]]
+        if entry["media_type"] == "text/markdown":
+            try:
+                text = raw.decode("utf-8")
+            except UnicodeDecodeError as exc:
+                raise IngestError("Markdown must be UTF-8") from exc
+            pages = _markdown_pages(text, expected_refs)
+            extraction_method = "markdown"
+        elif entry["media_type"] == "application/pdf":
+            pages = _pdf_pages(raw, expected_refs)
+            extraction_method = "pdf_text"
+        else:
+            raise IngestError("unsupported ingest media type")
         source = sources[entry["source_id"]]
         for page_meta, page_text in zip(entry["pages"], pages):
             output.append({
@@ -83,6 +116,7 @@ def extract_pages(active: ActivePack) -> list[dict[str, Any]]:
                 "page_ref": page_meta["ref"],
                 "page_label": page_meta["label"],
                 "content_sha256": entry["sha256"],
+                "extraction_method": extraction_method,
                 "text": page_text,
             })
     return output

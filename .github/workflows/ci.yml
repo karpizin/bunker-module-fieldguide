@@ -9,6 +9,7 @@ on:
       - tests/**
       - scripts/**
       - requirements-test.txt
+      - requirements-ingest.txt
       - module.yaml
       - Dockerfile
       - .dockerignore
@@ -20,6 +21,7 @@ on:
       - tests/**
       - scripts/**
       - requirements-test.txt
+      - requirements-ingest.txt
       - module.yaml
       - Dockerfile
       - .dockerignore
@@ -38,6 +40,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
       - name: Install test-only manifest parser
         run: python3 -m pip install -r requirements-test.txt
       - name: Unit and HTTP smoke

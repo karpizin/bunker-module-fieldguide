@@ -134,8 +134,8 @@ def validate_pack(directory: Path) -> dict[str, Any]:
         if _text(entry["source_id"], "source_id", 64) not in source_ids:
             raise PackError("file references an unknown source")
         referenced_sources.add(entry["source_id"])
-        if entry["media_type"] != "text/markdown":
-            raise PackError("only Markdown test fixtures are supported at this stage")
+        if entry["media_type"] not in ("text/markdown", "application/pdf"):
+            raise PackError("unsupported test fixture media type")
         if type(entry["bytes"]) is not int or not 0 < entry["bytes"] <= MAX_TEST_FILE_BYTES:
             raise PackError("invalid file size")
         if not isinstance(entry["sha256"], str) or not SHA256_RE.fullmatch(entry["sha256"]):
