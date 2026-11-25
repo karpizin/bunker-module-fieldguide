@@ -13,11 +13,11 @@
 
 Локальная проверка: Python 3.12, зависимости из `requirements-test.txt`, затем
 `python -m unittest discover -s tests -v`. PDF ingest использует `pypdf`,
-DjVu ingest - локальные утилиты DjVuLibre; для англоязычной страницы без
-текстового слоя в тестах нужны Tesseract и `eng` traineddata. Синтетические
+DjVu ingest - локальные утилиты DjVuLibre; для страницы без текстового слоя
+в тестах нужны Tesseract и `eng`/`rus` traineddata по языку пакета. Синтетические
 файлы создаются во время тестов; скачанные книги в тесты не входят. Для
-англоязычного PDF OCR дополнительно нужен Poppler `pdftoppm`. Русский OCR
-пока отсутствует, новые зависимости не упакованы в контейнер.
+PDF OCR дополнительно нужен Poppler `pdftoppm`. Русский OCR проверен только
+в тестовом ingest; новые зависимости не упакованы в контейнер.
 Контракт с Core проверяется его `cmd/module-validator`; офлайн-старт контейнера
 проверяется `bash scripts/offline-smoke.sh bunker-fieldguide:smoke` после сборки.
 CI не получает доступ к приватному репозиторию Core и поэтому проверяет
