@@ -190,6 +190,7 @@
 - Проверка: 53 unit/HTTP/contract-теста в Python 3.12, в том числе стабильные
   цитаты, повторная сборка с тем же SHA-256, отсутствие текстового слоя,
   поврежденный DjVu, неверное число страниц и отсутствие утилит. Коммит:
-  `feat: extract cited pages from synthetic DjVu`.
+  `bc9886c` (`feat: extract cited pages from synthetic DjVu`). GitHub Actions
+  run `45680729311` завершился `success`.
 - Следующая задача - FG-07b3: OCR fallback и офлайн-упаковка зависимостей.
   DjVuLibre пока не включен в контейнер, пользовательский поиск недоступен.
