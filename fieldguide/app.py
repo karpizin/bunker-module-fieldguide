@@ -1,0 +1,152 @@
+"""Dependency-free bootstrap HTTP service for the FieldGuide module."""
+
+from __future__ import annotations
+
+import base64
+import binascii
+import hashlib
+import hmac
+import json
+import os
+import time
+from dataclasses import dataclass
+from http import HTTPStatus
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from typing import Any
+
+MODULE_ID = "fieldguide"
+MAX_BODY_BYTES = 8192
+
+
+def _decode_base64url(value: str) -> bytes:
+    try:
+        return base64.b64decode(value + "=" * (-len(value) % 4), altchars=b"-_", validate=True)
+    except (binascii.Error, ValueError, UnicodeEncodeError) as exc:
+        raise ValueError("invalid token encoding") from exc
+
+
+@dataclass(frozen=True)
+class Settings:
+    host: str
+    port: int
+    signing_key: bytes
+
+    @classmethod
+    def from_env(cls) -> Settings:
+        encoded_key = os.environ.get("BUNKER_MODULE_SIGNING_KEY", "")
+        key = _decode_base64url(encoded_key)
+        if len(key) < 32:
+            raise ValueError("BUNKER_MODULE_SIGNING_KEY must contain at least 32 bytes")
+        host = os.environ.get("FIELDGUIDE_LISTEN_HOST", "127.0.0.1")
+        port = int(os.environ.get("FIELDGUIDE_LISTEN_PORT", "8099"))
+        if not 0 < port < 65536:
+            raise ValueError("FIELDGUIDE_LISTEN_PORT must be between 1 and 65535")
+        return cls(host=host, port=port, signing_key=key)
+
+
+def verify_token(token: str, signing_key: bytes, required_scope: str) -> dict[str, Any]:
+    if not token.isascii():
+        raise ValueError("invalid token encoding")
+    parts = token.split(".")
+    if len(parts) != 3 or any(not part for part in parts):
+        raise ValueError("invalid token format")
+    header_part, claims_part, signature_part = parts
+    try:
+        header = json.loads(_decode_base64url(header_part))
+        claims = json.loads(_decode_base64url(claims_part))
+        signature = _decode_base64url(signature_part)
+    except (json.JSONDecodeError, UnicodeDecodeError, ValueError) as exc:
+        raise ValueError("invalid token payload") from exc
+    if header != {"alg": "HS256", "typ": "JWT"} or not isinstance(claims, dict):
+        raise ValueError("unsupported token")
+    expected = hmac.new(signing_key, f"{header_part}.{claims_part}".encode("ascii"), hashlib.sha256).digest()
+    if not hmac.compare_digest(expected, signature):
+        raise ValueError("invalid token signature")
+    now = int(time.time())
+    if claims.get("iss") != "bunker-core" or claims.get("aud") != MODULE_ID:
+        raise ValueError("invalid token issuer or audience")
+    if type(claims.get("iat")) is not int or claims["iat"] > now + 30:
+        raise ValueError("invalid token issue time")
+    if type(claims.get("exp")) is not int or claims["exp"] <= now:
+        raise ValueError("token expired")
+    if any(not isinstance(claims.get(name), str) or not claims[name] for name in ("sub", "sid", "jti")):
+        raise ValueError("token identity is incomplete")
+    scopes = claims.get("scp")
+    if not isinstance(scopes, list) or not all(isinstance(scope, str) for scope in scopes):
+        raise ValueError("invalid token scopes")
+    if required_scope not in scopes:
+        raise PermissionError("required scope is missing")
+    return claims
+
+
+class FieldGuideServer(ThreadingHTTPServer):
+    allow_reuse_address = True
+    daemon_threads = True
+
+    def __init__(self, address: tuple[str, int], settings: Settings):
+        self.settings = settings
+        super().__init__(address, FieldGuideHandler)
+
+
+class FieldGuideHandler(BaseHTTPRequestHandler):
+    server: FieldGuideServer
+
+    def _respond(self, status: HTTPStatus, payload: dict[str, Any]) -> None:
+        body = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self) -> None:
+        if self.path == "/health/ready":
+            self._respond(HTTPStatus.OK, {"status": "ready", "module": MODULE_ID})
+        else:
+            self._respond(HTTPStatus.NOT_FOUND, {"ok": False, "error": {"code": "not_found", "message": "Route not found", "retryable": False}})
+
+    def do_POST(self) -> None:
+        if self.path != "/tools/capabilities":
+            self._respond(HTTPStatus.NOT_FOUND, {"ok": False, "error": {"code": "not_found", "message": "Route not found", "retryable": False}})
+            return
+        authorization = self.headers.get("Authorization", "")
+        if not authorization.lower().startswith("bearer "):
+            self._respond(HTTPStatus.UNAUTHORIZED, {"ok": False, "error": {"code": "unauthorized", "message": "Module token required", "retryable": False}})
+            return
+        try:
+            verify_token(authorization[7:].strip(), self.server.settings.signing_key, "fieldguide.read")
+        except PermissionError:
+            self._respond(HTTPStatus.FORBIDDEN, {"ok": False, "error": {"code": "forbidden", "message": "Required scope missing", "retryable": False}})
+            return
+        except ValueError:
+            self._respond(HTTPStatus.UNAUTHORIZED, {"ok": False, "error": {"code": "unauthorized", "message": "Invalid module token", "retryable": False}})
+            return
+        if self.headers.get("Transfer-Encoding") or self.headers.get("Content-Type", "").split(";")[0].strip().lower() != "application/json":
+            self._respond(HTTPStatus.UNSUPPORTED_MEDIA_TYPE, {"ok": False, "error": {"code": "invalid_body", "message": "JSON body required", "retryable": False}})
+            return
+        try:
+            size = int(self.headers.get("Content-Length", ""))
+        except ValueError:
+            size = -1
+        if size < 0 or size > MAX_BODY_BYTES:
+            self._respond(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, {"ok": False, "error": {"code": "invalid_body", "message": "Invalid body size", "retryable": False}})
+            return
+        try:
+            arguments = json.loads(self.rfile.read(size))
+        except (json.JSONDecodeError, UnicodeDecodeError):
+            arguments = None
+        if arguments != {}:
+            self._respond(HTTPStatus.BAD_REQUEST, {"ok": False, "error": {"code": "invalid_arguments", "message": "Expected an empty JSON object", "retryable": False}})
+            return
+        self._respond(HTTPStatus.OK, {"ok": True, "result": {"module": MODULE_ID, "status": "degraded", "features": []}})
+
+
+def main() -> None:
+    settings = Settings.from_env()
+    with FieldGuideServer((settings.host, settings.port), settings) as server:
+        server.serve_forever()
+
+
+if __name__ == "__main__":
+    main()
