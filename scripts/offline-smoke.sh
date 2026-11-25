@@ -20,6 +20,8 @@ if [[ "$ready" != 1 ]]; then
   exit 1
 fi
 
+docker exec "$container" python -c 'import pypdf; assert pypdf.__version__ == "7.1.1"'
+
 docker exec -i "$container" python - <<'PY'
 import base64
 import hashlib
