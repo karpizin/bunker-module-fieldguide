@@ -5,6 +5,7 @@ import hashlib
 import hmac
 import http.client
 import json
+import shutil
 import tempfile
 import threading
 import time
@@ -16,10 +17,13 @@ from zipfile import ZipFile
 
 from PIL import Image
 
-from fieldguide.app import EXPORT_PATH, EXPORT_SCOPE, FieldGuideServer, Settings, verify_token
+from fieldguide.app import EXPORT_PATH, EXPORT_SCOPE, SEARCH_PATH, FieldGuideServer, Settings, verify_token
 from fieldguide.geo_context import GeoTrack
+from fieldguide.packs import PackError
 
 KEY = b"k" * 32
+ROOT = Path(__file__).resolve().parents[1]
+PILOT = ROOT / "pilot" / "moscow-oblast"
 
 
 def encoded(data: bytes) -> str:
@@ -57,6 +61,16 @@ class SettingsTests(unittest.TestCase):
         with patch.dict("os.environ", {"BUNKER_MODULE_SIGNING_KEY": encoded(KEY), "FIELDGUIDE_OBSERVATION_DB": "relative"}):
             with self.assertRaisesRegex(ValueError, "absolute path"):
                 Settings.from_env()
+
+    def test_pilot_reference_path_must_be_explicit_and_absolute(self) -> None:
+        environment = {"BUNKER_MODULE_SIGNING_KEY": encoded(KEY), "FIELDGUIDE_PILOT_REFERENCE_PACK": ""}
+        with patch.dict("os.environ", environment):
+            self.assertIsNone(Settings.from_env().pilot_reference_pack)
+        with patch.dict("os.environ", dict(environment, FIELDGUIDE_PILOT_REFERENCE_PACK="relative")):
+            with self.assertRaisesRegex(ValueError, "absolute path"):
+                Settings.from_env()
+        with patch.dict("os.environ", dict(environment, FIELDGUIDE_PILOT_REFERENCE_PACK=str(PILOT))):
+            self.assertEqual(Settings.from_env().pilot_reference_pack, PILOT)
 
 
 class AuthTests(unittest.TestCase):
@@ -127,6 +141,107 @@ class HTTPTests(unittest.TestCase):
     def test_journal_export_is_disabled_by_default(self) -> None:
         status, _ = self.request("GET", EXPORT_PATH, authorization="Bearer " + token(scp=[EXPORT_SCOPE]))
         self.assertEqual(status, 404)
+
+    def test_pilot_search_is_disabled_by_default(self) -> None:
+        status, _ = self.request("POST", SEARCH_PATH, "{}", "Bearer " + token())
+        self.assertEqual(status, 404)
+
+
+class PilotReferenceHTTPTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        settings = Settings("127.0.0.1", 0, KEY, pilot_reference_pack=PILOT)
+        cls.server = FieldGuideServer(("127.0.0.1", 0), settings)
+        cls.addClassCleanup(cls.server.server_close)
+        cls.thread = threading.Thread(target=cls.server.serve_forever, daemon=True)
+        cls.thread.start()
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        cls.server.shutdown()
+        cls.thread.join()
+
+    def post(self, body, bearer, path=SEARCH_PATH):
+        conn = http.client.HTTPConnection("127.0.0.1", self.server.server_port, timeout=2)
+        headers = {"Content-Type": "application/json"}
+        if bearer is not None:
+            headers["Authorization"] = "Bearer " + bearer
+        if not isinstance(body, bytes):
+            body = json.dumps(body, ensure_ascii=False).encode()
+        try:
+            conn.request("POST", path, body=body, headers=headers)
+            response = conn.getresponse()
+            return response.status, json.loads(response.read())
+        finally:
+            conn.close()
+
+    def test_search_requires_the_correct_module_scope(self) -> None:
+        query = {"query": "голубика", "region": "RU-MOS"}
+        for bearer, expected in (
+            (None, 401), (token(aud="geo"), 401), (token(scp=[EXPORT_SCOPE]), 403),
+        ):
+            with self.subTest(expected=expected), patch("fieldguide.app.PilotReference.search") as search:
+                self.assertEqual(self.post(query, bearer)[0], expected)
+                search.assert_not_called()
+
+    def test_two_callers_see_the_same_cited_editorial_card(self) -> None:
+        query = {"query": "Что такое земляника зеленая?", "region": "RU-MOS", "limit": 1}
+        first = self.post(query, token(sub="alice"))
+        second = self.post(query, token(sub="bob"))
+        self.assertEqual(first, second)
+        status, body = first
+        self.assertEqual(status, 200)
+        result = body["result"]
+        self.assertEqual(result["status"], "matches")
+        self.assertEqual(result["pack_version"], "0.1.0")
+        card, = result["items"]
+        self.assertEqual(card["citation_id"], "moscow-oblast-pilot@0.1.0:content/field-notes.md#p1")
+        self.assertEqual(card["page_ref"], "p1")
+        self.assertEqual(card["edition"], "0.1.0 (2026)")
+        self.assertIn("https://powo.science.kew.org/", card["body_markdown"])
+        _, capabilities = self.post({}, token(), "/tools/capabilities")
+        self.assertEqual(capabilities["result"]["features"], ["pilot_reference_search"])
+
+    def test_missing_outside_region_and_restricted_are_not_interchangeable(self) -> None:
+        for query, region, expected in (
+            ("несуществующийзапрос", "RU-MOS", "insufficient_evidence"),
+            ("крекеры", "RU-MOS", "insufficient_evidence"),
+            ("бегунке", "RU-MOS", "insufficient_evidence"),
+            ("голубика", "RU-KLU", "outside_pilot_region"),
+        ):
+            with self.subTest(query=query, region=region):
+                status, body = self.post({"query": query, "region": region}, token())
+                self.assertEqual(status, 200)
+                self.assertEqual(body["result"]["status"], expected)
+                self.assertEqual(body["result"]["items"], [])
+
+    def test_invalid_or_forged_arguments_are_rejected(self) -> None:
+        base = {"query": "голубика", "region": "RU-MOS"}
+        for arguments in (
+            dict(base, risk="restricted"), dict(base, owner_id="bob"), dict(base, limit=True),
+            dict(base, limit=6), dict(base, query="?!"), dict(base, query="x" * 257),
+            dict(base, region="*"), {"query": "голубика"}, [],
+            b'{"query":"one","query":"two","region":"RU-MOS"}',
+        ):
+            with self.subTest(arguments=arguments):
+                status, body = self.post(arguments, token())
+                self.assertEqual(status, 400)
+                self.assertEqual(body["error"]["code"], "invalid_arguments")
+        oversized = {"query": "a" * 9000, "region": "RU-MOS"}
+        self.assertEqual(self.post(oversized, token())[0], 413)
+
+    def test_server_will_not_start_with_a_forged_or_synthetic_pack(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            staged = Path(temporary) / "pack"
+            shutil.copytree(PILOT, staged)
+            manifest = staged / "manifest.json"
+            manifest.write_bytes(manifest.read_bytes() + b" ")
+            for directory, message in (
+                (staged, "pinned edition"), (ROOT / "fixtures" / "synthetic-pack", "Moscow Oblast pilot"),
+            ):
+                settings = Settings("127.0.0.1", 0, KEY, pilot_reference_pack=directory)
+                with self.subTest(directory=directory), self.assertRaisesRegex(PackError, message):
+                    FieldGuideServer(("127.0.0.1", 0), settings)
 
 
 class JournalExportHTTPTests(unittest.TestCase):

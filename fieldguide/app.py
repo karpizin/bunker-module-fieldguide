@@ -8,6 +8,7 @@ import hashlib
 import hmac
 import json
 import os
+import re
 import shutil
 import sqlite3
 import time
@@ -20,11 +21,23 @@ from threading import BoundedSemaphore
 from typing import Any
 
 from .observations import ExportLimitExceeded, ObservationError, ObservationStore
+from .pilot_reference import MAX_RESULTS as PILOT_MAX_RESULTS, PilotReference
 
 MODULE_ID = "fieldguide"
 MAX_BODY_BYTES = 8192
 EXPORT_PATH = "/v1/observations/export"
 EXPORT_SCOPE = "fieldguide.export"
+SEARCH_PATH = "/tools/search"
+READ_SCOPE = "fieldguide.read"
+
+
+def _unique_json_pairs(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    result: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("duplicate JSON key")
+        result[key] = value
+    return result
 
 
 def _decode_base64url(value: str) -> bytes:
@@ -40,6 +53,7 @@ class Settings:
     port: int
     signing_key: bytes
     observation_db: Path | None = None
+    pilot_reference_pack: Path | None = None
 
     @classmethod
     def from_env(cls) -> Settings:
@@ -55,7 +69,12 @@ class Settings:
         observation_db = Path(configured_db) if configured_db else None
         if observation_db is not None and not observation_db.is_absolute():
             raise ValueError("FIELDGUIDE_OBSERVATION_DB must be an absolute path")
-        return cls(host=host, port=port, signing_key=key, observation_db=observation_db)
+        configured_pack = os.environ.get("FIELDGUIDE_PILOT_REFERENCE_PACK")
+        pilot_reference_pack = Path(configured_pack) if configured_pack else None
+        if pilot_reference_pack is not None and not pilot_reference_pack.is_absolute():
+            raise ValueError("FIELDGUIDE_PILOT_REFERENCE_PACK must be an absolute path")
+        return cls(host=host, port=port, signing_key=key, observation_db=observation_db,
+                   pilot_reference_pack=pilot_reference_pack)
 
 
 def verify_token(token: str, signing_key: bytes, required_scope: str) -> dict[str, Any]:
@@ -99,6 +118,7 @@ class FieldGuideServer(ThreadingHTTPServer):
 
     def __init__(self, address: tuple[str, int], settings: Settings):
         self.settings = settings
+        self.reference = PilotReference.load(settings.pilot_reference_pack) if settings.pilot_reference_pack else None
         self.journal = ObservationStore(settings.observation_db) if settings.observation_db else None
         self.export_slot = BoundedSemaphore(1)
         super().__init__(address, FieldGuideHandler)
@@ -182,30 +202,61 @@ class FieldGuideHandler(BaseHTTPRequestHandler):
             except OSError:
                 self.close_connection = True
 
+    def _read_arguments(self) -> dict[str, Any] | None:
+        content_types = self.headers.get_all("Content-Type", [])
+        if (self.headers.get_all("Transfer-Encoding") or len(content_types) != 1
+                or content_types[0].split(";")[0].strip().lower() != "application/json"):
+            self._respond(HTTPStatus.UNSUPPORTED_MEDIA_TYPE, {"ok": False, "error": {"code": "invalid_body", "message": "JSON body required", "retryable": False}})
+            return None
+        lengths = self.headers.get_all("Content-Length", [])
+        if len(lengths) != 1 or not re.fullmatch(r"[0-9]{1,8}", lengths[0]):
+            self._respond(HTTPStatus.BAD_REQUEST, {"ok": False, "error": {"code": "invalid_body", "message": "One valid Content-Length is required", "retryable": False}})
+            return None
+        size = int(lengths[0])
+        if size > MAX_BODY_BYTES:
+            self._respond(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, {"ok": False, "error": {"code": "invalid_body", "message": "Invalid body size", "retryable": False}})
+            return None
+        try:
+            self.connection.settimeout(10)
+            raw = self.rfile.read(size)
+            if len(raw) != size:
+                raise ValueError("incomplete HTTP body")
+            arguments = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique_json_pairs)
+            if not isinstance(arguments, dict):
+                raise ValueError("expected an object")
+            return arguments
+        except (ValueError, RecursionError):
+            self._respond(HTTPStatus.BAD_REQUEST, {"ok": False, "error": {"code": "invalid_arguments", "message": "Expected a JSON object without duplicate keys", "retryable": False}})
+        except OSError:
+            self.close_connection = True
+        return None
+
     def do_POST(self) -> None:
-        if self.path != "/tools/capabilities":
+        reference = self.server.reference
+        if self.path != "/tools/capabilities" and not (self.path == SEARCH_PATH and reference is not None):
             self._respond(HTTPStatus.NOT_FOUND, {"ok": False, "error": {"code": "not_found", "message": "Route not found", "retryable": False}})
             return
-        if self._authenticate("fieldguide.read") is None:
+        if self._authenticate(READ_SCOPE) is None:
             return
-        if self.headers.get("Transfer-Encoding") or self.headers.get("Content-Type", "").split(";")[0].strip().lower() != "application/json":
-            self._respond(HTTPStatus.UNSUPPORTED_MEDIA_TYPE, {"ok": False, "error": {"code": "invalid_body", "message": "JSON body required", "retryable": False}})
+        arguments = self._read_arguments()
+        if arguments is None:
             return
-        try:
-            size = int(self.headers.get("Content-Length", ""))
-        except ValueError:
-            size = -1
-        if size < 0 or size > MAX_BODY_BYTES:
-            self._respond(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, {"ok": False, "error": {"code": "invalid_body", "message": "Invalid body size", "retryable": False}})
-            return
-        try:
-            arguments = json.loads(self.rfile.read(size))
-        except (json.JSONDecodeError, UnicodeDecodeError):
-            arguments = None
-        if arguments != {}:
-            self._respond(HTTPStatus.BAD_REQUEST, {"ok": False, "error": {"code": "invalid_arguments", "message": "Expected an empty JSON object", "retryable": False}})
-            return
-        self._respond(HTTPStatus.OK, {"ok": True, "result": {"module": MODULE_ID, "status": "degraded", "features": []}})
+        if self.path == SEARCH_PATH and reference is not None:
+            try:
+                if not {"query", "region"} <= arguments.keys() <= {"query", "region", "limit"}:
+                    raise ValueError
+                result = reference.search(arguments["query"], arguments["region"],
+                                          arguments.get("limit", PILOT_MAX_RESULTS))
+            except ValueError:
+                self._respond(HTTPStatus.BAD_REQUEST, {"ok": False, "error": {"code": "invalid_arguments", "message": "Expected query, region and optional limit (1-5)", "retryable": False}})
+                return
+        else:
+            if arguments:
+                self._respond(HTTPStatus.BAD_REQUEST, {"ok": False, "error": {"code": "invalid_arguments", "message": "Expected an empty JSON object", "retryable": False}})
+                return
+            features = ["pilot_reference_search"] if reference is not None else []
+            result = {"module": MODULE_ID, "status": "ready" if features else "degraded", "features": features}
+        self._respond(HTTPStatus.OK, {"ok": True, "result": result})
 
 
 def main() -> None:
