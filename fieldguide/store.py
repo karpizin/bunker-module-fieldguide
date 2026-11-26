@@ -1,4 +1,4 @@
-"""Install and atomically activate validated, test-only knowledge packs."""
+"""Install and atomically activate validated local knowledge packs."""
 
 from __future__ import annotations
 
@@ -160,7 +160,7 @@ class PackStore:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Manage synthetic FieldGuide test packs")
+    parser = argparse.ArgumentParser(description="Manage validated local FieldGuide knowledge packs")
     parser.add_argument("--store", required=True, type=Path)
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("install").add_argument("source", type=Path)

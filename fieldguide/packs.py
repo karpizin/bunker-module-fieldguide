@@ -1,4 +1,4 @@
-"""Validation of offline, test-only FieldGuide knowledge packs."""
+"""Validation of offline FieldGuide test packs and pinned internal editions."""
 
 from __future__ import annotations
 
@@ -18,6 +18,11 @@ VERSION_RE = re.compile(r"0|[1-9][0-9]*")
 SHA256_RE = re.compile(r"[0-9a-f]{64}\Z")
 REGION_RE = re.compile(r"[A-Z]{2}-[A-Z0-9]{2,8}\Z")
 PAGE_RISKS = ("reference", "restricted", "unclassified")
+PILOT_SCOPE = "internal_pilot"
+# Never grant pilot admission solely from self-declared manifest metadata.
+_PILOT_MANIFESTS = frozenset({
+    "6c825796084ea7cf68bdf6c0fa1bd9695c19f6b8db6c1b43e2b52e5ed2561618",
+})
 
 
 class PackError(ValueError):
@@ -64,7 +69,7 @@ def _unique_pairs(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
 
 
 def validate_pack(directory: Path) -> dict[str, Any]:
-    """Check a synthetic test pack before any store or activation step."""
+    """Check scope, provenance and content before installation or activation."""
     root = Path(directory)
     if root.is_symlink() or not root.is_dir():
         raise PackError("pack directory is missing or is a symlink")
@@ -74,7 +79,11 @@ def validate_pack(directory: Path) -> dict[str, Any]:
     if manifest_path.stat().st_size > MAX_MANIFEST_BYTES:
         raise PackError("manifest.json is too large")
     try:
-        manifest = json.loads(manifest_path.read_text(encoding="utf-8"), object_pairs_hook=_unique_pairs)
+        with manifest_path.open("rb") as handle:
+            raw_manifest = handle.read(MAX_MANIFEST_BYTES + 1)
+        if len(raw_manifest) > MAX_MANIFEST_BYTES:
+            raise PackError("manifest.json is too large")
+        manifest = json.loads(raw_manifest.decode("utf-8"), object_pairs_hook=_unique_pairs)
     except (UnicodeError, json.JSONDecodeError) as exc:
         raise PackError("manifest.json is invalid JSON") from exc
 
@@ -91,8 +100,12 @@ def validate_pack(directory: Path) -> dict[str, Any]:
         raise PackError("unsupported language")
     if not all(REGION_RE.fullmatch(item) for item in _string_list(manifest["regions"], "regions")):
         raise PackError("invalid region code")
-    if manifest["pack_scope"] != "test_only":
-        raise PackError("only synthetic test packs are supported at this stage")
+    pilot = manifest["pack_scope"] == PILOT_SCOPE
+    if pilot:
+        if hashlib.sha256(raw_manifest).hexdigest() not in _PILOT_MANIFESTS:
+            raise PackError("internal pilot manifest must match a pinned edition")
+    elif manifest["pack_scope"] != "test_only":
+        raise PackError("unsupported pack scope")
 
     sources = manifest["sources"]
     if not isinstance(sources, list) or not sources or len(sources) > 100:
@@ -107,12 +120,20 @@ def validate_pack(directory: Path) -> dict[str, Any]:
         for name in ("title", "author", "edition", "rights_holder", "attribution", "rights_evidence"):
             _text(source[name], name)
         uri = _text(source["source_uri"], "source_uri")
-        if not uri.startswith("urn:fieldguide:test:"):
-            raise PackError("test fixture must use a local test provenance URI")
-        if source["rights_basis"] != "original_test_fixture" or source["license_id"] != "internal-test-only":
-            raise PackError("test fixture must declare original internal-test-only rights")
-        if _string_list(source["allowed_uses"], "allowed_uses") != ["test"]:
-            raise PackError("test fixture cannot authorize distribution")
+        allowed_uses = _string_list(source["allowed_uses"], "allowed_uses")
+        if pilot:
+            if (not uri.startswith("urn:fieldguide:pilot:")
+                    or source["rights_basis"] != "original_editorial"
+                    or source["license_id"] != "internal-pilot-only"
+                    or allowed_uses != [PILOT_SCOPE]):
+                raise PackError("internal pilot requires original pilot-only editorial rights")
+        else:
+            if not uri.startswith("urn:fieldguide:test:"):
+                raise PackError("test fixture must use a local test provenance URI")
+            if source["rights_basis"] != "original_test_fixture" or source["license_id"] != "internal-test-only":
+                raise PackError("test fixture must declare original internal-test-only rights")
+            if allowed_uses != ["test"]:
+                raise PackError("test fixture cannot authorize distribution")
         reviewed_at = _text(source["reviewed_at"], "reviewed_at", 10)
         try:
             date.fromisoformat(reviewed_at)
@@ -135,8 +156,9 @@ def validate_pack(directory: Path) -> dict[str, Any]:
         if _text(entry["source_id"], "source_id", 64) not in source_ids:
             raise PackError("file references an unknown source")
         referenced_sources.add(entry["source_id"])
-        if entry["media_type"] not in ("text/markdown", "application/pdf", "image/vnd.djvu"):
-            raise PackError("unsupported test fixture media type")
+        formats = ("text/markdown",) if pilot else ("text/markdown", "application/pdf", "image/vnd.djvu")
+        if entry["media_type"] not in formats:
+            raise PackError("unsupported pack media type")
         if type(entry["bytes"]) is not int or not 0 < entry["bytes"] <= MAX_TEST_FILE_BYTES:
             raise PackError("invalid file size")
         if not isinstance(entry["sha256"], str) or not SHA256_RE.fullmatch(entry["sha256"]):
@@ -178,7 +200,7 @@ def validate_pack(directory: Path) -> dict[str, Any]:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Validate a synthetic FieldGuide knowledge pack")
+    parser = argparse.ArgumentParser(description="Validate an offline FieldGuide knowledge pack")
     parser.add_argument("directory", type=Path)
     args = parser.parse_args()
     try:
@@ -186,7 +208,7 @@ def main() -> None:
     except PackError as exc:
         print(f"invalid pack: {exc}", file=sys.stderr)
         raise SystemExit(1) from exc
-    print(f"valid test pack: {manifest['pack_id']} {manifest['version']} ({len(manifest['files'])} files)")
+    print(f"valid pack ({manifest['pack_scope']}): {manifest['pack_id']} {manifest['version']} ({len(manifest['files'])} files)")
 
 
 if __name__ == "__main__":

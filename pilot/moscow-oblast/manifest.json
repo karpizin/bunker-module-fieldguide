@@ -1,0 +1,41 @@
+{
+  "schema_version": "fieldguide.pack/v1",
+  "pack_id": "moscow-oblast-pilot",
+  "version": "0.1.0",
+  "language": "ru",
+  "regions": ["RU-MOS"],
+  "pack_scope": "internal_pilot",
+  "sources": [
+    {
+      "source_id": "fieldguide-pilot-editorial",
+      "title": "Полевые заметки: Московская область",
+      "author": "Редакция Bunker FieldGuide",
+      "edition": "0.1.0 (2026)",
+      "source_uri": "urn:fieldguide:pilot:moscow-oblast:field-notes",
+      "rights_holder": "Проект Bunker FieldGuide (собственный редакционный текст)",
+      "license_id": "internal-pilot-only",
+      "attribution": "Bunker FieldGuide, Полевые заметки: Московская область, 0.1.0",
+      "allowed_uses": ["internal_pilot"],
+      "rights_basis": "original_editorial",
+      "rights_evidence": "Оригинальные карточки модуля; первоисточники указаны ссылками. Сторонние тексты, фотографии и сканы не включены. Внешняя поставка не разрешена этим пакетом.",
+      "reviewed_at": "2026-11-26"
+    }
+  ],
+  "files": [
+    {
+      "path": "content/field-notes.md",
+      "sha256": "f3ffff258d445ea579724b0f3b3dc1fb66d5e125424c427e1a803b2721e5488c",
+      "bytes": 7002,
+      "media_type": "text/markdown",
+      "source_id": "fieldguide-pilot-editorial",
+      "pages": [
+        {"index": 1, "label": "Земляника зелёная", "ref": "p1", "risk": "reference"},
+        {"index": 2, "label": "Голубика и сфагновые болота", "ref": "p2", "risk": "reference"},
+        {"index": 3, "label": "Региональный список грибов", "ref": "p3", "risk": "reference"},
+        {"index": 4, "label": "Полевой журнал", "ref": "p4", "risk": "reference"},
+        {"index": 5, "label": "Известные запасы", "ref": "p5", "risk": "restricted"},
+        {"index": 6, "label": "Бытовой ремонт", "ref": "p6", "risk": "restricted"}
+      ]
+    }
+  ]
+}

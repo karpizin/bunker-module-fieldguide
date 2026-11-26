@@ -1,4 +1,4 @@
-"""Deterministic page index for verified test packs."""
+"""Deterministic page index for validated local packs."""
 
 from __future__ import annotations
 
@@ -15,7 +15,7 @@ from io import BytesIO
 from pathlib import Path
 from typing import Any
 
-from .packs import PackError
+from .packs import PILOT_SCOPE, PackError
 from .store import ActivePack, PackStore
 
 PAGE_MARKER = re.compile(r"<!-- fieldguide-page: (p[1-9][0-9]*) -->")
@@ -189,8 +189,8 @@ def _djvu_pages(raw: bytes, expected_refs: list[str], language: str) -> list[tup
 
 
 def page_metadata(active: ActivePack) -> Iterator[dict[str, Any]]:
-    if active.manifest["pack_scope"] != "test_only":
-        raise IngestError("only test packs can be indexed")
+    if active.manifest["pack_scope"] not in ("test_only", PILOT_SCOPE):
+        raise IngestError("pack scope cannot be indexed")
     sources = {source["source_id"]: source for source in active.manifest["sources"]}
     canonical_manifest = json.dumps(active.manifest, sort_keys=True, separators=(",", ":"))
     manifest_digest = hashlib.sha256(canonical_manifest.encode("utf-8")).hexdigest()
