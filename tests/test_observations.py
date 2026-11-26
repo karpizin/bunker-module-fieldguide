@@ -1,9 +1,18 @@
+import sqlite3
 import tempfile
 import unittest
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
+from io import BytesIO
 from pathlib import Path
+from unittest.mock import patch
 
-from fieldguide.observations import ObservationError, ObservationStore, RevisionConflict
+from PIL import Image
+
+from fieldguide.observations import (
+    MAX_PHOTOS_PER_OBSERVATION, ObservationError, ObservationStore, PhotoQuotaExceeded, RevisionConflict,
+)
+from fieldguide.photos import PhotoError
 
 
 class ObservationStoreTests(unittest.TestCase):
@@ -82,3 +91,76 @@ class ObservationStoreTests(unittest.TestCase):
         for operation in cases:
             with self.assertRaises(ObservationError):
                 operation()
+
+    @staticmethod
+    def photo(color="red") -> bytes:
+        data = BytesIO()
+        with Image.new("RGB", (24, 12), color) as image:
+            image.save(data, "JPEG", comment=b"PRIVATE_COMMENT")
+        return data.getvalue()
+
+    def test_multiple_photos_persist_and_inherit_acl(self) -> None:
+        alice = self.store.create(owner="alice", title="Alice")
+        bob = self.store.create(owner="bob", title="Bob")
+        first = self.store.add_photo(alice.id, owner="alice", revision=1, raw=self.photo())
+        second = self.store.add_photo(alice.id, owner="alice", revision=2, raw=self.photo("blue"))
+        self.assertNotEqual(first.id, second.id)
+        self.assertEqual(self.store.get(alice.id, owner="alice").revision, 3)
+        reopened = ObservationStore(self.database)
+        self.assertEqual(reopened.list_photos(alice.id, owner="alice"), (first, second))
+        self.assertEqual(reopened.list_photos(alice.id, owner="bob"), ())
+        self.assertIsNone(reopened.get_photo(alice.id, first.id, owner="bob"))
+        self.assertIsNone(reopened.get_photo(bob.id, first.id, owner="bob"))
+        with patch("fieldguide.observations.sanitize_photo") as sanitizer:
+            self.assertIsNone(reopened.add_photo(alice.id, owner="bob", revision=3, raw=b"invalid"))
+            sanitizer.assert_not_called()
+        stored = reopened.get_photo(alice.id, first.id, owner="alice")
+        self.assertEqual(stored.info, first)
+        self.assertEqual(first.size_bytes, len(stored.jpeg))
+        self.assertNotIn(b"PRIVATE_COMMENT", stored.jpeg)
+        with Image.open(BytesIO(stored.jpeg)) as image:
+            self.assertEqual(image.size, (24, 12))
+            self.assertNotIn("comment", image.info)
+        self.assertTrue(reopened.delete(alice.id, owner="alice", revision=3))
+        self.assertEqual(reopened.list_photos(alice.id, owner="alice"), ())
+        with closing(sqlite3.connect(self.database)) as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM observation_photos").fetchone(), (0,))
+
+    def test_attachment_limit_and_bad_photo_do_not_consume_revisions(self) -> None:
+        record = self.store.create(owner="alice", title="Photos")
+        raw = self.photo()
+        with self.assertRaises(PhotoError):
+            self.store.add_photo(record.id, owner="alice", revision=1, raw=b"bad")
+        with patch("fieldguide.observations.MAX_PHOTO_BYTES_PER_OBSERVATION", 1):
+            with self.assertRaises(PhotoQuotaExceeded):
+                self.store.add_photo(record.id, owner="alice", revision=1, raw=raw)
+        for revision in range(1, MAX_PHOTOS_PER_OBSERVATION + 1):
+            self.assertIsNotNone(self.store.add_photo(record.id, owner="alice", revision=revision, raw=raw))
+        latest = MAX_PHOTOS_PER_OBSERVATION + 1
+        with self.assertRaises(PhotoQuotaExceeded):
+            self.store.add_photo(record.id, owner="alice", revision=latest, raw=raw)
+        self.assertEqual(self.store.get(record.id, owner="alice").revision, latest)
+        self.assertEqual(len(self.store.list_photos(record.id, owner="alice")), MAX_PHOTOS_PER_OBSERVATION)
+
+    def test_concurrent_uploads_cannot_share_the_same_revision(self) -> None:
+        record = self.store.create(owner="alice", title="Photos")
+        raw = self.photo()
+
+        def add():
+            try:
+                return self.store.add_photo(record.id, owner="alice", revision=1, raw=raw)
+            except RevisionConflict:
+                return None
+
+        with ThreadPoolExecutor(max_workers=2) as workers:
+            submitted = (workers.submit(add), workers.submit(add))
+            winner, = (photo for task in submitted if (photo := task.result()) is not None)
+        self.assertEqual(self.store.list_photos(record.id, owner="alice"), (winner,))
+
+    def test_adding_photo_table_preserves_existing_notes(self) -> None:
+        record = self.store.create(owner="alice", title="Before photos")
+        with closing(sqlite3.connect(self.database)) as db, db:
+            db.execute("DROP TABLE observation_photos")
+        upgraded = ObservationStore(self.database)
+        self.assertEqual(upgraded.get(record.id, owner="alice"), record)
+        self.assertIsNotNone(upgraded.add_photo(record.id, owner="alice", revision=1, raw=self.photo()))

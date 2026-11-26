@@ -1,4 +1,4 @@
-"""Private SQLite-backed observation notes, scoped to a verified caller."""
+"""Private SQLite-backed notes and photos, scoped to a verified caller."""
 
 from __future__ import annotations
 
@@ -12,10 +12,15 @@ from datetime import UTC, datetime
 from pathlib import Path
 from uuid import uuid4
 
+from .photos import sanitize_photo
+
 
 _ID = re.compile(r"[0-9a-f]{32}")
 _COLUMNS = "id, title, notes, revision, created_at, updated_at"
+_PHOTO_COLUMNS = "id, width, height, length(jpeg), created_at"
 _MAX_REVISION = 2**63 - 1
+MAX_PHOTOS_PER_OBSERVATION = 6
+MAX_PHOTO_BYTES_PER_OBSERVATION = 24 * 1024 * 1024
 
 
 class ObservationError(ValueError):
@@ -26,6 +31,10 @@ class RevisionConflict(ObservationError):
     """The caller owns the observation, but supplied an outdated revision."""
 
 
+class PhotoQuotaExceeded(ObservationError):
+    """An observation has reached its attachment limit."""
+
+
 @dataclass(frozen=True)
 class Observation:
     id: str
@@ -34,6 +43,21 @@ class Observation:
     revision: int
     created_at: str
     updated_at: str
+
+
+@dataclass(frozen=True)
+class PhotoInfo:
+    id: str
+    width: int
+    height: int
+    size_bytes: int
+    created_at: str
+
+
+@dataclass(frozen=True)
+class StoredPhoto:
+    info: PhotoInfo
+    jpeg: bytes
 
 
 def _caller(owner: str) -> None:
@@ -90,6 +114,20 @@ class ObservationStore:
                     created_at TEXT NOT NULL,
                     updated_at TEXT NOT NULL,
                     PRIMARY KEY (owner, id)
+                ) WITHOUT ROWID
+            """)
+            db.execute("""
+                CREATE TABLE IF NOT EXISTS observation_photos (
+                    owner TEXT NOT NULL,
+                    observation_id TEXT NOT NULL,
+                    id TEXT NOT NULL,
+                    width INTEGER NOT NULL,
+                    height INTEGER NOT NULL,
+                    jpeg BLOB NOT NULL,
+                    created_at TEXT NOT NULL,
+                    PRIMARY KEY (owner, observation_id, id),
+                    FOREIGN KEY (owner, observation_id)
+                        REFERENCES observations (owner, id) ON DELETE CASCADE
                 ) WITHOUT ROWID
             """)
 
@@ -170,3 +208,65 @@ class ObservationStore:
             if not cursor.rowcount:
                 self._require_current_or_missing(db, owner, identifier)
             return bool(cursor.rowcount)
+
+    def add_photo(
+        self, identifier: str, *, owner: str, revision: int, raw: bytes,
+    ) -> PhotoInfo | None:
+        _revision(revision)
+        if revision == _MAX_REVISION:
+            raise ObservationError("observation revision cannot be incremented")
+        observation = self.get(identifier, owner=owner)
+        if observation is None:
+            return None
+        if observation.revision != revision:
+            raise RevisionConflict("observation revision has changed")
+        photo = sanitize_photo(raw)
+        record = PhotoInfo(uuid4().hex, photo.width, photo.height, len(photo.jpeg), _now())
+
+        with closing(self._connect()) as db, db:
+            # Reserve the revision before enforcing quotas so concurrent writers cannot both pass.
+            cursor = db.execute(
+                """UPDATE observations SET revision = revision + 1, updated_at = ?
+                   WHERE owner = ? AND id = ? AND revision = ?""",
+                (record.created_at, owner, identifier, revision),
+            )
+            if not cursor.rowcount:
+                self._require_current_or_missing(db, owner, identifier)
+                return None
+            count, size = db.execute(
+                """SELECT count(*), coalesce(sum(length(jpeg)), 0) FROM observation_photos
+                   WHERE owner = ? AND observation_id = ?""",
+                (owner, identifier),
+            ).fetchone()
+            if count >= MAX_PHOTOS_PER_OBSERVATION or size + record.size_bytes > MAX_PHOTO_BYTES_PER_OBSERVATION:
+                raise PhotoQuotaExceeded("observation photo quota exceeded")
+            db.execute(
+                """INSERT INTO observation_photos
+                   (owner, observation_id, id, width, height, jpeg, created_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?)""",
+                (owner, identifier, record.id, record.width, record.height, photo.jpeg, record.created_at),
+            )
+        return record
+
+    def list_photos(self, identifier: str, *, owner: str) -> tuple[PhotoInfo, ...]:
+        _caller(owner)
+        _identifier(identifier)
+        with closing(self._connect()) as db:
+            rows = db.execute(
+                f"""SELECT {_PHOTO_COLUMNS} FROM observation_photos
+                    WHERE owner = ? AND observation_id = ? ORDER BY created_at, id""",
+                (owner, identifier),
+            ).fetchall()
+        return tuple(PhotoInfo(*row) for row in rows)
+
+    def get_photo(self, identifier: str, photo_id: str, *, owner: str) -> StoredPhoto | None:
+        _caller(owner)
+        _identifier(identifier)
+        _identifier(photo_id)
+        with closing(self._connect()) as db:
+            row = db.execute(
+                f"""SELECT {_PHOTO_COLUMNS}, jpeg FROM observation_photos
+                    WHERE owner = ? AND observation_id = ? AND id = ?""",
+                (owner, identifier, photo_id),
+            ).fetchone()
+        return StoredPhoto(PhotoInfo(*row[:-1]), row[-1]) if row is not None else None

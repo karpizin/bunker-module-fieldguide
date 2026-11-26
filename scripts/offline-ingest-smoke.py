@@ -65,7 +65,6 @@ assert not journal.delete(note.id, owner='smoke-bob', revision=1)
 updated = journal.update(note.id, owner='smoke-alice', revision=1, title='Revised', notes='')
 assert updated.revision == 2
 assert ObservationStore(journal_path).get(note.id, owner='smoke-alice') == updated
-assert journal.delete(note.id, owner='smoke-alice', revision=2)
 raw = BytesIO()
 exif = Image.Exif()
 exif[274] = 6
@@ -76,6 +75,11 @@ clean = sanitize_photo(raw.getvalue())
 assert (clean.width, clean.height) == (12, 24)
 with Image.open(BytesIO(clean.jpeg)) as photo:
     assert not photo.getexif() and 'comment' not in photo.info
+attachment = journal.add_photo(note.id, owner='smoke-alice', revision=2, raw=raw.getvalue())
+assert journal.get_photo(note.id, attachment.id, owner='smoke-bob') is None
+assert journal.get_photo(note.id, attachment.id, owner='smoke-alice').jpeg == clean.jpeg
+assert journal.delete(note.id, owner='smoke-alice', revision=3)
+assert journal.list_photos(note.id, owner='smoke-alice') == ()
 print(json.dumps({'count': count, 'digest': digest}))
 """
 
