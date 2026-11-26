@@ -34,9 +34,13 @@ class GeoProjectionTests(unittest.TestCase):
         })
 
     def test_regions_are_selected_and_explicitly_mapped_without_metadata(self) -> None:
-        self.assertEqual(self.region(region_codes={"test-map": "ZZ-TEST"}), GeoRegion("test-map", "ZZ-TEST"))
-        self.assertEqual(asdict(self.region()), {"geo_id": "test-map", "fieldguide_code": None})
-        self.assertEqual(self.region(region_codes={"test-map": "not-a-region"}), GeoRegion("test-map", None))
+        self.assertEqual(
+            self.region(region_codes={"test-map": "ZZ-TEST"}), GeoRegion("test-map", "ZZ-TEST", subject="alice"),
+        )
+        self.assertEqual(asdict(self.region()), {"geo_id": "test-map", "fieldguide_code": None, "subject": "alice"})
+        self.assertEqual(
+            self.region(region_codes={"test-map": "not-a-region"}), GeoRegion("test-map", None, subject="alice"),
+        )
         self.assertIsNone(self.region(picked_id="unknown"))
 
     def test_region_requires_an_unambiguous_successful_geo_response(self) -> None:
@@ -57,11 +61,12 @@ class GeoProjectionTests(unittest.TestCase):
         ))
 
     def test_tracks_keep_only_id_and_optionally_one_selected_point(self) -> None:
-        self.assertEqual(self.track(), GeoTrack("track-123"))
+        self.assertEqual(self.track(), GeoTrack("track-123", subject="alice"))
         projected = self.track(selected_sequence=0, selected_point=self.point)
-        self.assertEqual(projected, GeoTrack("track-123", GeoPoint(0, 40.5, 30.75)))
+        self.assertEqual(projected, GeoTrack("track-123", GeoPoint(0, 40.5, 30.75), subject="alice"))
         self.assertEqual(asdict(projected), {
             "track_id": "track-123",
+            "subject": "alice",
             "point": {"sequence": 0, "latitude": 40.5, "longitude": 30.75},
         })
 

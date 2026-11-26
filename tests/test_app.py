@@ -17,6 +17,7 @@ from zipfile import ZipFile
 from PIL import Image
 
 from fieldguide.app import EXPORT_PATH, EXPORT_SCOPE, FieldGuideServer, Settings, verify_token
+from fieldguide.geo_context import GeoTrack
 
 KEY = b"k" * 32
 
@@ -143,6 +144,9 @@ class JournalExportHTTPTests(unittest.TestCase):
         for subject in ("alice", "bob"):
             note = cls.server.journal.create(owner=subject, title=f"{subject} note")
             photo = cls.server.journal.add_photo(note.id, owner=subject, revision=1, raw=raw.getvalue())
+            cls.server.journal.bind_geo(
+                note.id, owner=subject, revision=2, track=GeoTrack(f"{subject}-track", subject=subject),
+            )
             cls.data[subject] = (note, photo)
         cls.thread = threading.Thread(target=cls.server.serve_forever, daemon=True)
         cls.thread.start()
@@ -179,6 +183,7 @@ class JournalExportHTTPTests(unittest.TestCase):
                     self.assertCountEqual(archive.namelist(), ["journal.json", expected])
                     row, = json.loads(archive.read("journal.json"))["observations"]
                     self.assertEqual(row["id"], note.id)
+                    self.assertNotIn("geo", row)
                     self.assertNotIn(b"PRIVATE_COMMENT", archive.read(expected))
 
     def test_export_requires_valid_signature_audience_expiry_and_scope(self) -> None:

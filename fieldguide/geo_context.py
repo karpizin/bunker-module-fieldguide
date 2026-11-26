@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from .packs import REGION_RE
 
@@ -17,6 +17,7 @@ _MAX_TRACK_POINTS = 250_000
 class GeoRegion:
     geo_id: str
     fieldguide_code: str | None
+    subject: str = field(kw_only=True, repr=False)
 
 
 @dataclass(frozen=True)
@@ -30,6 +31,17 @@ class GeoPoint:
 class GeoTrack:
     track_id: str
     point: GeoPoint | None = None
+    subject: str = field(kw_only=True, repr=False)
+
+
+@dataclass(frozen=True)
+class ObservationGeo:
+    region_id: str | None
+    fieldguide_region: str | None
+    track_id: str | None
+    point_sequence: int | None
+    latitude: float | None
+    longitude: float | None
 
 
 def _authorized(subject: str, geo_subject: str, consent: bool) -> bool:
@@ -63,7 +75,7 @@ def project_region(
     if sum(isinstance(region, Mapping) and region.get("id") == picked_id for region in regions) != 1:
         return None
     code = region_codes.get(picked_id) if isinstance(region_codes, Mapping) else None
-    return GeoRegion(picked_id, code if type(code) is str and REGION_RE.fullmatch(code) else None)
+    return GeoRegion(picked_id, code if type(code) is str and REGION_RE.fullmatch(code) else None, subject=subject)
 
 
 def project_track(
@@ -81,7 +93,7 @@ def project_track(
     if not _id(requested_id) or not _id(returned_id) or requested_id != returned_id:
         return None
     if selected_sequence is None and selected_point is None:
-        return GeoTrack(requested_id)
+        return GeoTrack(requested_id, subject=subject)
     if type(selected_sequence) is not int or not 0 <= selected_sequence < _MAX_TRACK_POINTS:
         return None
     if not isinstance(selected_point, Mapping) or type(selected_point.get("sequence")) is not int:
@@ -94,4 +106,39 @@ def project_track(
         return None
     if type(longitude) not in (int, float) or not -180 <= longitude <= 180:
         return None
-    return GeoTrack(requested_id, GeoPoint(selected_sequence, float(latitude), float(longitude)))
+    return GeoTrack(requested_id, GeoPoint(selected_sequence, float(latitude), float(longitude)), subject=subject)
+
+
+def observation_geo(owner: str, region: GeoRegion | None, track: GeoTrack | None) -> ObservationGeo:
+    """Convert consented projections to the minimal persistent shape."""
+    if region is None and track is None:
+        raise ValueError("no Geo context to bind")
+    if region is not None and (
+        type(region) is not GeoRegion or not _authorized(owner, region.subject, True)
+        or not _id(region.geo_id) or (
+            region.fieldguide_code is not None and (
+                type(region.fieldguide_code) is not str or not REGION_RE.fullmatch(region.fieldguide_code)
+            )
+        )
+    ):
+        raise ValueError("invalid or unauthorized Geo region")
+    point = None
+    if track is not None:
+        if type(track) is not GeoTrack or not _authorized(owner, track.subject, True) or not _id(track.track_id):
+            raise ValueError("invalid or unauthorized Geo track")
+        point = track.point
+        if point is not None and (
+            type(point) is not GeoPoint or type(point.sequence) is not int
+            or not 0 <= point.sequence < _MAX_TRACK_POINTS
+            or type(point.latitude) not in (int, float) or not -90 <= point.latitude <= 90
+            or type(point.longitude) not in (int, float) or not -180 <= point.longitude <= 180
+        ):
+            raise ValueError("invalid Geo point")
+    return ObservationGeo(
+        region.geo_id if region else None,
+        region.fieldguide_code if region else None,
+        track.track_id if track else None,
+        point.sequence if point else None,
+        point.latitude if point else None,
+        point.longitude if point else None,
+    )

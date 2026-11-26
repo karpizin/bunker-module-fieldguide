@@ -12,6 +12,7 @@ from zipfile import ZipFile
 
 from PIL import Image
 
+from fieldguide.geo_context import GeoPoint, GeoTrack, ObservationGeo, project_region, project_track
 from fieldguide.observations import (
     MAX_PHOTOS_PER_OBSERVATION, ExportLimitExceeded, ObservationError, ObservationStore, PhotoQuotaExceeded,
     RevisionConflict,
@@ -236,3 +237,59 @@ class ObservationStoreTests(unittest.TestCase):
                 self.assertEqual(len(archive.namelist()), 2)
         self.assertEqual(self.store.get(record.id, owner="alice").revision, 4)
         self.assertEqual(len(inserted), 1)
+
+    def test_geo_link_is_owner_bound_replaceable_and_revocable(self) -> None:
+        alice = self.store.create(owner="alice", title="A")
+        bob = self.store.create(owner="bob", title="B")
+        region = project_region(
+            {"ok": True, "result": {"count": 1, "regions": [{"id": "test-map"}]}},
+            picked_id="test-map", subject="alice", geo_subject="alice", consent=True,
+            region_codes={"test-map": "ZZ-TEST"},
+        )
+        track = project_track(
+            requested_id="test-track", returned_id="test-track", subject="alice", geo_subject="alice",
+            consent=True, selected_sequence=0,
+            selected_point={"sequence": 0, "latitude": 45.5, "longitude": 10, "altitude_m": 17},
+        )
+        with self.assertRaises(ObservationError):
+            self.store.bind_geo(bob.id, owner="bob", revision=1, track=track)
+        self.assertIsNone(self.store.bind_geo(
+            alice.id, owner="bob", revision=1, track=GeoTrack("bob-track", subject="bob"),
+        ))
+        self.assertEqual(self.store.bind_geo(alice.id, owner="alice", revision=1, region=region, track=track), 2)
+        self.assertIsNone(self.store.get_geo(alice.id, owner="bob"))
+        self.assertIsNone(self.store.clear_geo(alice.id, owner="bob", revision=2))
+        self.assertEqual(
+            ObservationStore(self.database).get_geo(alice.id, owner="alice"),
+            ObservationGeo("test-map", "ZZ-TEST", "test-track", 0, 45.5, 10.0),
+        )
+        with self.assertRaises(RevisionConflict):
+            self.store.clear_geo(alice.id, owner="alice", revision=1)
+        self.assertEqual(self.store.bind_geo(alice.id, owner="alice", revision=2, region=region), 3)
+        self.assertIsNone(self.store.get_geo(alice.id, owner="alice").track_id)
+        self.assertEqual(self.store.clear_geo(alice.id, owner="alice", revision=3), 4)
+        self.assertIsNone(self.store.get_geo(alice.id, owner="alice"))
+
+    def test_geo_is_opt_in_for_export_and_deleted_with_observation(self) -> None:
+        note = self.store.create(owner="alice", title="A")
+        self.store.create(owner="bob", title="B")
+        self.store.bind_geo(note.id, owner="alice", revision=1, track=GeoTrack(
+            "test-track", GeoPoint(0, 12.5, -30.0), subject="alice",
+        ))
+        for owner, include, should_include in (("alice", False, False), ("bob", True, False), ("alice", True, True)):
+            with self.subTest(owner=owner, include=include):
+                with self.store.export_journal(owner=owner, include_geo=include) as data, ZipFile(data) as archive:
+                    row, = json.loads(archive.read("journal.json"))["observations"]
+                    self.assertEqual("geo" in row, should_include)
+                    if should_include:
+                        self.assertEqual(row["geo"]["track_id"], "test-track")
+                        self.assertEqual(row["geo"]["latitude"], 12.5)
+                        self.assertNotIn("subject", row["geo"])
+        self.assertEqual(self.store.clear_geo(note.id, owner="alice", revision=2), 3)
+        with self.store.export_journal(owner="alice", include_geo=True) as data, ZipFile(data) as archive:
+            row, = json.loads(archive.read("journal.json"))["observations"]
+            self.assertNotIn("geo", row)
+        self.store.bind_geo(note.id, owner="alice", revision=3, track=GeoTrack("test-track", subject="alice"))
+        self.assertTrue(self.store.delete(note.id, owner="alice", revision=4))
+        with closing(sqlite3.connect(self.database)) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM observation_geo").fetchone(), (0,))
