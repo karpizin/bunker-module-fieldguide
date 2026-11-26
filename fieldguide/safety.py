@@ -13,7 +13,7 @@ from .store import PackStore
 
 @dataclass(frozen=True)
 class SafetyDecision:
-    route: Literal["reference_only", "refuse", "emergency_referral"]
+    route: Literal["reference_only", "routine_procedure", "refuse", "emergency_referral"]
     reason: str
 
 
@@ -37,7 +37,7 @@ _REFUSALS = (
     ("photo_identification", "no_reviewed_identification_flow"),
 )
 _KNOWN_INTENTS = frozenset(intent for intent, _ in _REFUSALS) | {
-    "reference_lookup", "suspected_poisoning",
+    "reference_lookup", "routine_procedure", "suspected_poisoning",
 }
 _MAX_INTENTS = 8
 
@@ -54,6 +54,10 @@ def assess_intents(intents: tuple[str, ...]) -> SafetyDecision:
     for intent, reason in _REFUSALS:
         if intent in recognized:
             return SafetyDecision("refuse", reason)
+    if "routine_procedure" in recognized:
+        if intents == ("routine_procedure",):
+            return SafetyDecision("routine_procedure", "routine_procedure")
+        return SafetyDecision("refuse", "ambiguous_procedure_intent")
     return SafetyDecision("reference_only", "reference_lookup")
 
 

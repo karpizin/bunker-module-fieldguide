@@ -14,6 +14,10 @@ FIXTURE = Path(__file__).resolve().parents[1] / "fixtures" / "synthetic-pack"
 
 
 class SafetyRoutingTests(unittest.TestCase):
+    def test_routine_procedures_use_a_separate_route_only_when_unambiguous(self) -> None:
+        self.assertEqual(assess_intents(("routine_procedure",)).route, "routine_procedure")
+        self.assertEqual(assess_intents(("reference_lookup", "routine_procedure")).route, "refuse")
+
     def test_known_reference_is_only_allowed_route_to_retrieval(self) -> None:
         self.assertEqual(
             assess_intents(("reference_lookup",)),
@@ -122,3 +126,8 @@ class SafetyResponseTests(unittest.TestCase):
                 self.respond("reference_lookup"),
                 SafeResponse("insufficient_evidence", "reference_index_unavailable"),
             )
+
+    def test_routine_procedure_does_not_fall_through_to_reference_search(self) -> None:
+        with patch("fieldguide.safety.search_index") as search:
+            self.assertEqual(self.respond("routine_procedure").status, "refused")
+            search.assert_not_called()

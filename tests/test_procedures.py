@@ -2,7 +2,9 @@ import unittest
 from dataclasses import replace
 from unittest.mock import patch
 
-from fieldguide.procedures import ProcedureError, ProcedureStep, load_test_catalog, validate_card
+from fieldguide.procedures import (
+    ProcedureError, ProcedureResult, ProcedureStep, find_procedure, load_test_catalog, validate_card,
+)
 
 
 class ProcedureCardTests(unittest.TestCase):
@@ -47,3 +49,56 @@ class ProcedureCardTests(unittest.TestCase):
             with self.subTest(other=other), patch("fieldguide.procedures._CATALOG", (card, other)):
                 with self.assertRaisesRegex(ProcedureError, "duplicate"):
                     load_test_catalog()
+
+
+class ProcedureSelectionTests(unittest.TestCase):
+    def setUp(self) -> None:
+        _, self.card = load_test_catalog()
+
+    def find(self, intents=("routine_procedure",), **overrides):
+        options = {"kind": self.card.kind, "item": self.card.item, "issue": self.card.issue, **overrides}
+        return find_procedure(intents, **options)
+
+    def test_full_requirements_return_only_the_exact_synthetic_card(self) -> None:
+        result = self.find(available_materials=self.card.materials, confirmed_prerequisites=self.card.prerequisites)
+        self.assertEqual(result, ProcedureResult("matched", "synthetic_procedure_only", card=self.card))
+        camp, _ = load_test_catalog()
+        self.assertEqual(find_procedure(
+            ("routine_procedure",), kind=camp.kind, item=camp.item, issue=camp.issue,
+            available_materials=camp.materials, confirmed_prerequisites=camp.prerequisites,
+        ).card, camp)
+
+    def test_missing_materials_or_prerequisites_never_return_steps(self) -> None:
+        for materials, confirmed in (((), ()), (self.card.materials, ()), ((), self.card.prerequisites)):
+            with self.subTest(materials=materials, confirmed=confirmed):
+                result = self.find(available_materials=materials, confirmed_prerequisites=confirmed)
+                self.assertEqual(result.status, "requirements_missing")
+                self.assertIsNone(result.card)
+                self.assertEqual(result.missing_materials, () if materials else self.card.materials)
+                self.assertEqual(result.unconfirmed_prerequisites, () if confirmed else self.card.prerequisites)
+
+    def test_high_risk_mixed_and_untrusted_intents_never_load_cards(self) -> None:
+        with patch("fieldguide.procedures.load_test_catalog") as catalog:
+            for intents in (("hazardous_repair",), ("routine_procedure", "hazardous_repair"),
+                            ("routine_procedure", "reference_lookup"), (), ("unknown",)):
+                with self.subTest(intents=intents):
+                    result = self.find(intents, available_materials=self.card.materials,
+                                       confirmed_prerequisites=self.card.prerequisites)
+                    self.assertEqual(result.status, "refused")
+                    self.assertIsNone(result.card)
+            self.assertEqual(self.find(("routine_procedure", "suspected_poisoning")),
+                             ProcedureResult("emergency_referral", "contact_local_emergency_services"))
+            catalog.assert_not_called()
+
+    def test_no_fuzzy_match_or_external_fallback_for_unknown_or_invalid_catalog(self) -> None:
+        for options in ({"item": "gear-pouch"}, {"issue": "zipper"}, {"item": "gas-stove"}, {"kind": "camp"}):
+            with self.subTest(options=options):
+                self.assertEqual(self.find(**options), ProcedureResult("insufficient_evidence", "no_procedure_match"))
+        with patch("fieldguide.procedures.load_test_catalog", side_effect=ProcedureError("untrusted catalog")):
+            self.assertEqual(self.find(), ProcedureResult("insufficient_evidence", "procedure_catalog_unavailable"))
+
+    def test_caller_cannot_inject_materials_or_confirm_unknown_requirements(self) -> None:
+        self.assertEqual(self.find(available_materials=("good-light", "good-light")).status, "refused")
+        self.assertEqual(self.find(item="../other").status, "refused")
+        result = self.find(available_materials=self.card.materials, confirmed_prerequisites=("Already safe.",))
+        self.assertEqual(result, ProcedureResult("refused", "unknown_procedure_prerequisite"))

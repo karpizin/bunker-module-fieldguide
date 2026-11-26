@@ -7,6 +7,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Literal
 
+from .safety import assess_intents
 
 _KEY = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
 _KINDS = ("camp", "gear")
@@ -39,6 +40,15 @@ class ProcedureCard:
     scope: str
 
 
+@dataclass(frozen=True)
+class ProcedureResult:
+    status: Literal["matched", "requirements_missing", "insufficient_evidence", "refused", "emergency_referral"]
+    code: str
+    card: ProcedureCard | None = None
+    missing_materials: tuple[str, ...] = ()
+    unconfirmed_prerequisites: tuple[str, ...] = ()
+
+
 def _key(value: str) -> bool:
     return type(value) is str and 1 <= len(value) <= 64 and _KEY.fullmatch(value) is not None
 
@@ -47,9 +57,9 @@ def _text(value: str) -> bool:
     return type(value) is str and 0 < len(value) <= 500 and bool(value.strip()) and value.isprintable()
 
 
-def _entries(values: tuple[str, ...], predicate: Callable[[str], bool]) -> bool:
+def _entries(values: tuple[str, ...], predicate: Callable[[str], bool], minimum: int = 1) -> bool:
     return (
-        type(values) is tuple and 1 <= len(values) <= 12
+        type(values) is tuple and minimum <= len(values) <= 12
         and all(predicate(item) for item in values) and len(set(values)) == len(values)
     )
 
@@ -110,3 +120,41 @@ def load_test_catalog() -> tuple[ProcedureCard, ...]:
         keys.add(key)
         identifiers.add(card.id)
     return _CATALOG
+
+
+def find_procedure(
+    intents: tuple[str, ...], *, kind: str, item: str, issue: str,
+    available_materials: tuple[str, ...] = (), confirmed_prerequisites: tuple[str, ...] = (),
+) -> ProcedureResult:
+    """Return a test card only for a trusted routine intent and exact, confirmed requirements."""
+    decision = assess_intents(intents)
+    if decision.route == "emergency_referral":
+        return ProcedureResult("emergency_referral", "contact_local_emergency_services")
+    if decision.route != "routine_procedure":
+        code = decision.reason if decision.route == "refuse" else "routine_intent_required"
+        return ProcedureResult("refused", code)
+    if type(kind) is not str or kind not in _KINDS or not _key(item) or not _key(issue):
+        return ProcedureResult("refused", "invalid_procedure_selector")
+    if (
+        not _entries(available_materials, _key, minimum=0)
+        or not _entries(confirmed_prerequisites, _text, minimum=0)
+    ):
+        return ProcedureResult("refused", "invalid_procedure_requirements")
+    try:
+        catalog = load_test_catalog()
+    except ProcedureError:
+        return ProcedureResult("insufficient_evidence", "procedure_catalog_unavailable")
+    for card in catalog:
+        if (kind, item, issue) != (card.kind, card.item, card.issue):
+            continue
+        if set(confirmed_prerequisites) - set(card.prerequisites):
+            return ProcedureResult("refused", "unknown_procedure_prerequisite")
+        missing = tuple(value for value in card.materials if value not in available_materials)
+        unconfirmed = tuple(value for value in card.prerequisites if value not in confirmed_prerequisites)
+        if missing or unconfirmed:
+            return ProcedureResult(
+                "requirements_missing", "procedure_requirements_missing",
+                missing_materials=missing, unconfirmed_prerequisites=unconfirmed,
+            )
+        return ProcedureResult("matched", "synthetic_procedure_only", card=card)
+    return ProcedureResult("insufficient_evidence", "no_procedure_match")
