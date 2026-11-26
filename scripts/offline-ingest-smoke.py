@@ -21,6 +21,7 @@ CONTAINER_CODE = """
 import json
 from pathlib import Path
 from fieldguide.ingest import build_index
+from fieldguide.observations import ObservationStore
 from fieldguide.safety import respond
 from fieldguide.search import search_index
 from fieldguide.store import PackStore
@@ -52,6 +53,16 @@ for intent in ('photo_edibility', 'first_aid', 'hazardous_repair'):
     assert denied.status == 'refused' and not denied.citation_ids
 emergency = safe('reference_lookup', 'suspected_poisoning')
 assert emergency.status == 'emergency_referral' and not emergency.citation_ids
+
+journal_path = Path('/smoke/work/observations.sqlite')
+journal = ObservationStore(journal_path)
+note = journal.create(owner='smoke-alice', title='Synthetic observation')
+assert journal.get(note.id, owner='smoke-bob') is None
+assert not journal.delete(note.id, owner='smoke-bob', revision=1)
+updated = journal.update(note.id, owner='smoke-alice', revision=1, title='Revised', notes='')
+assert updated.revision == 2
+assert ObservationStore(journal_path).get(note.id, owner='smoke-alice') == updated
+assert journal.delete(note.id, owner='smoke-alice', revision=2)
 print(json.dumps({'count': count, 'digest': digest}))
 """
 
@@ -103,6 +114,7 @@ def main() -> None:
         print(f"offline ingest smoke: 6 pages, 4 extraction methods, stable SHA-256 {first['digest']}")
         print("offline search smoke: explicit reference allowed; default, restricted and unclassified denied")
         print("offline safety smoke: citation IDs only, high-risk refusal, emergency referral")
+        print("offline journal smoke: persistent revisions and owner isolation")
 
 
 if __name__ == "__main__":

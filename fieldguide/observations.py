@@ -1,0 +1,172 @@
+"""Private SQLite-backed observation notes, scoped to a verified caller."""
+
+from __future__ import annotations
+
+import os
+import re
+import sqlite3
+import stat
+from contextlib import closing
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from pathlib import Path
+from uuid import uuid4
+
+
+_ID = re.compile(r"[0-9a-f]{32}")
+_COLUMNS = "id, title, notes, revision, created_at, updated_at"
+_MAX_REVISION = 2**63 - 1
+
+
+class ObservationError(ValueError):
+    """An observation operation has invalid inputs."""
+
+
+class RevisionConflict(ObservationError):
+    """The caller owns the observation, but supplied an outdated revision."""
+
+
+@dataclass(frozen=True)
+class Observation:
+    id: str
+    title: str
+    notes: str
+    revision: int
+    created_at: str
+    updated_at: str
+
+
+def _caller(owner: str) -> None:
+    if not isinstance(owner, str) or not 1 <= len(owner) <= 255 or not all(
+        character.isprintable() and not character.isspace() for character in owner
+    ):
+        raise ObservationError("invalid caller subject")
+
+
+def _identifier(identifier: str) -> None:
+    if not isinstance(identifier, str) or not _ID.fullmatch(identifier):
+        raise ObservationError("invalid observation ID")
+
+
+def _text(title: str, notes: str) -> None:
+    for value, limit in ((title, 200), (notes, 8_000)):
+        if not isinstance(value, str) or len(value) > limit or "\x00" in value:
+            raise ObservationError("invalid observation text")
+        try:
+            value.encode("utf-8")
+        except UnicodeEncodeError as exc:
+            raise ObservationError("invalid observation text") from exc
+    if not title.strip():
+        raise ObservationError("observation title is required")
+
+
+def _revision(revision: int) -> None:
+    if type(revision) is not int or not 1 <= revision <= _MAX_REVISION:
+        raise ObservationError("invalid observation revision")
+
+
+def _now() -> str:
+    return datetime.now(UTC).isoformat(timespec="microseconds")
+
+
+class ObservationStore:
+    """Use a service-private directory. Owner arguments must be verified token subjects."""
+
+    def __init__(self, database: Path):
+        self.database = Path(database).absolute()
+        descriptor = os.open(self.database, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(descriptor, "rb") as db_file:
+            mode = os.fstat(db_file.fileno()).st_mode
+            if not stat.S_ISREG(mode) or mode & 0o077:
+                raise ObservationError("observation database must be a private regular file")
+        with closing(self._connect()) as db, db:
+            db.execute("""
+                CREATE TABLE IF NOT EXISTS observations (
+                    owner TEXT NOT NULL,
+                    id TEXT NOT NULL,
+                    title TEXT NOT NULL,
+                    notes TEXT NOT NULL,
+                    revision INTEGER NOT NULL CHECK (revision >= 1),
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    PRIMARY KEY (owner, id)
+                ) WITHOUT ROWID
+            """)
+
+    def _connect(self) -> sqlite3.Connection:
+        db = sqlite3.connect(self.database.as_uri() + "?mode=rw", uri=True)
+        db.execute("PRAGMA foreign_keys = ON")
+        return db
+
+    def create(self, *, owner: str, title: str, notes: str = "") -> Observation:
+        _caller(owner)
+        _text(title, notes)
+        timestamp = _now()
+        record = Observation(uuid4().hex, title, notes, 1, timestamp, timestamp)
+        with closing(self._connect()) as db, db:
+            db.execute(
+                f"INSERT INTO observations (owner, {_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (owner, record.id, record.title, record.notes, record.revision, timestamp, timestamp),
+            )
+        return record
+
+    def get(self, identifier: str, *, owner: str) -> Observation | None:
+        _caller(owner)
+        _identifier(identifier)
+        with closing(self._connect()) as db:
+            row = db.execute(
+                f"SELECT {_COLUMNS} FROM observations WHERE owner = ? AND id = ?", (owner, identifier),
+            ).fetchone()
+        return Observation(*row) if row is not None else None
+
+    def list(self, *, owner: str, after: str | None = None, limit: int = 50) -> tuple[Observation, ...]:
+        _caller(owner)
+        if after is not None:
+            _identifier(after)
+        if type(limit) is not int or not 1 <= limit <= 100:
+            raise ObservationError("list limit must be between 1 and 100")
+        with closing(self._connect()) as db:
+            rows = db.execute(
+                f"SELECT {_COLUMNS} FROM observations WHERE owner = ? AND id > ? ORDER BY id LIMIT ?",
+                (owner, after or "", limit),
+            ).fetchall()
+        return tuple(Observation(*row) for row in rows)
+
+    @staticmethod
+    def _require_current_or_missing(db: sqlite3.Connection, owner: str, identifier: str) -> None:
+        if db.execute(
+            "SELECT 1 FROM observations WHERE owner = ? AND id = ?", (owner, identifier),
+        ).fetchone() is not None:
+            raise RevisionConflict("observation revision has changed")
+
+    def update(
+        self, identifier: str, *, owner: str, revision: int, title: str, notes: str,
+    ) -> Observation | None:
+        _caller(owner)
+        _identifier(identifier)
+        _revision(revision)
+        if revision == _MAX_REVISION:
+            raise ObservationError("observation revision cannot be incremented")
+        _text(title, notes)
+        with closing(self._connect()) as db, db:
+            row = db.execute(
+                f"""UPDATE observations SET title = ?, notes = ?, revision = revision + 1, updated_at = ?
+                    WHERE owner = ? AND id = ? AND revision = ? RETURNING {_COLUMNS}""",
+                (title, notes, _now(), owner, identifier, revision),
+            ).fetchone()
+            if row is None:
+                self._require_current_or_missing(db, owner, identifier)
+        return Observation(*row) if row is not None else None
+
+    def delete(self, identifier: str, *, owner: str, revision: int) -> bool:
+        _caller(owner)
+        _identifier(identifier)
+        _revision(revision)
+        with closing(self._connect()) as db, db:
+            cursor = db.execute(
+                "DELETE FROM observations WHERE owner = ? AND id = ? AND revision = ?",
+                (owner, identifier, revision),
+            )
+            if not cursor.rowcount:
+                self._require_current_or_missing(db, owner, identifier)
+            return bool(cursor.rowcount)
