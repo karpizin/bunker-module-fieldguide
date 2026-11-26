@@ -29,8 +29,8 @@
       "media_type": "text/markdown",
       "source_id": "synthetic-card",
       "pages": [
-        {"index": 1, "label": "Тестовая страница 1", "ref": "p1"},
-        {"index": 2, "label": "Тестовая страница 2", "ref": "p2"}
+        {"index": 1, "label": "Тестовая страница 1", "ref": "p1", "risk": "reference"},
+        {"index": 2, "label": "Тестовая страница 2", "ref": "p2", "risk": "reference"}
       ]
     }
   ]

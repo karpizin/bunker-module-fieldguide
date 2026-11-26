@@ -77,10 +77,12 @@ def make_mixed_source(root: Path) -> Path:
             "media_type": media_type,
             "source_id": source_id,
             "pages": [
-                {"index": index, "label": f"Page {index}", "ref": f"p{index}"}
-                for index in (1, 2)
+                {"index": 1, "label": "Page 1", "ref": "p1", "risk": "reference"},
+                {"index": 2, "label": "Page 2", "ref": "p2"},
             ],
         })
+        if source_id == "mixed-pdf":
+            manifest["files"][-1]["pages"][1]["risk"] = "restricted"
     manifest_path.write_text(json.dumps(manifest, ensure_ascii=False), encoding="utf-8")
     return source
 

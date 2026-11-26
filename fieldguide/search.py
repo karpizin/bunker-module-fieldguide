@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from .ingest import page_metadata
-from .packs import PackError, REGION_RE
+from .packs import PAGE_RISKS, PackError, REGION_RE
 from .store import PackStore
 
 MAX_INDEX_BYTES = 16 * 1024 * 1024
@@ -48,7 +48,7 @@ def _tokens(text: str) -> list[str]:
 
 def _pages(
     index: Path, expected_sha256: str, expected: dict[str, dict[str, Any]],
-) -> Iterator[tuple[list[str], Citation]]:
+) -> Iterator[tuple[list[str], str, Citation]]:
     if not isinstance(expected_sha256, str) or not re.fullmatch(r"[0-9a-f]{64}", expected_sha256):
         raise SearchError("expected index SHA-256 must be a lowercase hex digest")
     try:
@@ -73,7 +73,9 @@ def _pages(
                 raise SearchError("index citation metadata does not match active pack")
             if not isinstance(page.get("text"), str) or not page["text"].strip():
                 raise SearchError("invalid page index text")
-            yield metadata["regions"], Citation(**{key: page[key] for key in Citation.__dataclass_fields__})
+            yield metadata["regions"], metadata["risk"], Citation(
+                **{key: page[key] for key in Citation.__dataclass_fields__}
+            )
         if expected:
             raise SearchError("page index is incomplete for active pack")
     except (OSError, UnicodeError, json.JSONDecodeError) as exc:
@@ -82,7 +84,7 @@ def _pages(
 
 def search_index(
     store: PackStore, pack_id: str, index: Path, expected_sha256: str, query: str,
-    *, region: str, limit: int = 5,
+    *, region: str, risk: str | None = None, limit: int = 5,
 ) -> SearchResult:
     """Return page evidence, never a generated answer; the caller supplies the trusted digest."""
     if not isinstance(query, str) or not 0 < len(query) <= MAX_QUERY_CHARS:
@@ -91,6 +93,8 @@ def search_index(
         raise SearchError("region must be a pack region code")
     if type(limit) is not int or not 1 <= limit <= MAX_RESULTS:
         raise SearchError("limit must be between 1 and 10")
+    if risk is not None and risk not in PAGE_RISKS:
+        raise SearchError("invalid requested risk class")
     terms = {word for word in _tokens(query) if len(word) >= 2}
     if not terms:
         raise SearchError("query must contain a searchable term")
@@ -104,8 +108,8 @@ def search_index(
     expected = {page["citation_id"]: page for page in page_metadata(active)}
 
     matches = []
-    for regions, citation in _pages(index, expected_sha256, expected):
-        if region not in regions:
+    for regions, page_risk, citation in _pages(index, expected_sha256, expected):
+        if risk != "reference" or page_risk != risk or region not in regions:
             continue
         words = _tokens(citation.text)
         if terms.issubset(words):

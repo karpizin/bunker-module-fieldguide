@@ -21,11 +21,25 @@ CONTAINER_CODE = """
 import json
 from pathlib import Path
 from fieldguide.ingest import build_index
+from fieldguide.search import search_index
 from fieldguide.store import PackStore
 
 store = PackStore(Path('/smoke/work/store'))
 store.install_and_activate(Path('/smoke/source'))
-count, digest = build_index(store, 'synthetic-pack', Path('/smoke/work/pages.jsonl'))
+index = Path('/smoke/work/pages.jsonl')
+count, digest = build_index(store, 'synthetic-pack', index)
+
+def search(query, **policy):
+    return search_index(store, 'synthetic-pack', index, digest, query, region='ZZ-TEST', **policy)
+
+assert search('PDF text layer').status == 'insufficient_evidence'
+allowed = search('PDF text layer', risk='reference')
+assert [hit.citation_id for hit in allowed.citations] == [
+    'synthetic-pack@0.1.0:content/mixed.pdf#p1'
+]
+for policy in ('reference', 'restricted', 'unclassified'):
+    denied = search('ГРИБЫ КАРТА', risk=policy)
+    assert denied.status == 'insufficient_evidence' and not denied.citations
 print(json.dumps({'count': count, 'digest': digest}))
 """
 
@@ -41,7 +55,7 @@ def main() -> None:
         def run_ingest() -> dict:
             result = subprocess.run(
                 [
-                    "docker", "run", "--rm", "--network", "none",
+                    "docker", "run", "--rm", "--pull=never", "--network", "none",
                     "--user", f"{os.getuid()}:{os.getgid()}",
                     "--mount", f"type=bind,src={source},dst=/smoke/source,readonly",
                     "--mount", f"type=bind,src={work},dst=/smoke/work",
@@ -59,6 +73,9 @@ def main() -> None:
         assert [record["extraction_method"] for record in records] == [
             "djvu_text", "djvu_ocr", "pdf_text", "pdf_ocr", "markdown", "markdown",
         ]
+        assert [record["risk"] for record in records] == [
+            "reference", "unclassified", "reference", "restricted", "reference", "reference",
+        ]
         assert len({record["citation_id"] for record in records}) == 6
         for record in records:
             assert record["citation_id"] == (
@@ -72,6 +89,7 @@ def main() -> None:
         assert second == first, (first, second)
         assert (work / "pages.jsonl").read_bytes() == original
         print(f"offline ingest smoke: 6 pages, 4 extraction methods, stable SHA-256 {first['digest']}")
+        print("offline search smoke: explicit reference allowed; default, restricted and unclassified denied")
 
 
 if __name__ == "__main__":

@@ -24,10 +24,10 @@ class SearchTests(unittest.TestCase):
         self.store.install_and_activate(FIXTURE)
         _, self.digest = build_index(self.store, "synthetic-pack", self.index)
 
-    def search(self, query, *, region="ZZ-TEST", limit=5, digest=None):
+    def search(self, query, *, region="ZZ-TEST", risk="reference", limit=5, digest=None):
         return search_index(
             self.store, "synthetic-pack", self.index, self.digest if digest is None else digest,
-            query, region=region, limit=limit,
+            query, region=region, risk=risk, limit=limit,
         )
 
     def write_index(self, data: bytes) -> str:
@@ -93,7 +93,8 @@ class SearchTests(unittest.TestCase):
         for before, after in (
             (b"urn:fieldguide:test:synthetic-card", b"urn:fieldguide:test:wrong-source"),
             (b"ZZ-TEST", b"ZZ-OTHER"),
-            (b"fieldguide.page-index/v2", b"fieldguide.page-index/v1"),
+            (b"fieldguide.page-index/v3", b"fieldguide.page-index/v2"),
+            (b'"risk":"reference"', b'"risk":"restricted"'),
         ):
             with self.subTest(field=before):
                 digest = self.write_index(original.replace(before, after, 1))
@@ -116,6 +117,38 @@ class SearchTests(unittest.TestCase):
     def test_inactive_pack_is_refused(self) -> None:
         with self.assertRaisesRegex(SearchError, "pack is not active"):
             search_index(self.store, "other-pack", self.index, self.digest, "стабильность", region="ZZ-TEST")
+
+    def test_omitted_risk_policy_does_not_return_reference_page(self) -> None:
+        result = search_index(
+            self.store, "synthetic-pack", self.index, self.digest, "стабильность", region="ZZ-TEST",
+        )
+        self.assertEqual(result.status, "insufficient_evidence")
+        self.assertEqual(result.citations, ())
+
+    def test_restricted_and_unclassified_pages_remain_hidden(self) -> None:
+        for index, label in enumerate(("restricted", None, "unclassified"), 1):
+            with self.subTest(label=label):
+                source = self.root / f"risk-pack-{index}"
+                shutil.copytree(FIXTURE, source)
+                path = source / "manifest.json"
+                manifest = json.loads(path.read_text(encoding="utf-8"))
+                manifest["version"] = f"0.2.{index}"
+                restricted_page = manifest["files"][0]["pages"][1]
+                restricted_page.pop("risk")
+                if label is not None:
+                    restricted_page["risk"] = label
+                path.write_text(json.dumps(manifest), encoding="utf-8")
+                self.store.install_and_activate(source)
+                _, digest = build_index(self.store, "synthetic-pack", self.index)
+                for policy in ("reference", "restricted", "unclassified"):
+                    result = self.search("стабильность", risk=policy, digest=digest)
+                    self.assertEqual(result.status, "insufficient_evidence")
+                    self.assertEqual(result.citations, ())
+                self.assertEqual(self.search("проверки", digest=digest).status, "matches")
+
+    def test_unknown_requested_risk_is_refused(self) -> None:
+        with self.assertRaisesRegex(SearchError, "invalid requested risk"):
+            self.search("стабильность", risk="all")
 
     def test_invalid_query_options_fail(self) -> None:
         for query, region, limit in (("!!!", "ZZ-TEST", 5), ("материал", "ZZ", 5), ("материал", "ZZ-TEST", 11)):

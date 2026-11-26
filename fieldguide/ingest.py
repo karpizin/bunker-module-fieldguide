@@ -198,7 +198,7 @@ def page_metadata(active: ActivePack) -> Iterator[dict[str, Any]]:
         source = sources[entry["source_id"]]
         for page in entry["pages"]:
             yield {
-                "schema_version": "fieldguide.page-index/v2",
+                "schema_version": "fieldguide.page-index/v3",
                 "citation_id": f"{active.pack_id}@{active.version}:{entry['path']}#{page['ref']}",
                 "pack_id": active.pack_id,
                 "pack_version": active.version,
@@ -211,6 +211,7 @@ def page_metadata(active: ActivePack) -> Iterator[dict[str, Any]]:
                 "path": entry["path"],
                 "page_ref": page["ref"],
                 "page_label": page["label"],
+                "risk": page.get("risk", "unclassified"),
                 "content_sha256": entry["sha256"],
             }
 

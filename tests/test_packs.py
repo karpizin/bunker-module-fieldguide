@@ -66,6 +66,13 @@ class PackValidationTests(unittest.TestCase):
         with self.assertRaisesRegex(PackError, "page ref"):
             validate_pack(self.pack)
 
+    def test_rejects_invalid_page_risk(self) -> None:
+        for risk in (None, "all", ["reference"]):
+            with self.subTest(risk=risk):
+                self._edit_manifest(lambda manifest: manifest["files"][0]["pages"][0].update(risk=risk))
+                with self.assertRaisesRegex(PackError, "invalid page risk"):
+                    validate_pack(self.pack)
+
     def test_rejects_invalid_review_date(self) -> None:
         self._edit_manifest(lambda manifest: manifest["sources"][0].update(reviewed_at="2026-02-30"))
         with self.assertRaisesRegex(PackError, "valid date"):

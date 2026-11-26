@@ -17,6 +17,7 @@ PACK_ID_RE = re.compile(r"[a-z][a-z0-9-]{2,63}\Z")
 VERSION_RE = re.compile(r"0|[1-9][0-9]*")
 SHA256_RE = re.compile(r"[0-9a-f]{64}\Z")
 REGION_RE = re.compile(r"[A-Z]{2}-[A-Z0-9]{2,8}\Z")
+PAGE_RISKS = ("reference", "restricted", "unclassified")
 
 
 class PackError(ValueError):
@@ -144,7 +145,12 @@ def validate_pack(directory: Path) -> dict[str, Any]:
         if not isinstance(pages, list) or not pages or len(pages) > 1000:
             raise PackError("pages must be a nonempty list")
         for index, page in enumerate(pages, 1):
-            _object(page, {"index", "label", "ref"}, "page")
+            fields = {"index", "label", "ref"}
+            if isinstance(page, dict) and "risk" in page:
+                fields.add("risk")
+            _object(page, fields, "page")
+            if page.get("risk", "unclassified") not in PAGE_RISKS:
+                raise PackError("invalid page risk")
             if type(page["index"]) is not int or page["index"] != index:
                 raise PackError("page indexes must be contiguous from 1")
             _text(page["label"], "page label", 80)
