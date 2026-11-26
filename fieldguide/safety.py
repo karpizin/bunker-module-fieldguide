@@ -1,15 +1,33 @@
-"""Pre-generation routing for structured FieldGuide intents."""
+"""Internal FieldGuide routing and bounded response projection."""
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Literal
+
+from .search import MAX_RESULTS, Citation, SearchError, SearchResult, search_index
+from .store import PackStore
 
 
 @dataclass(frozen=True)
 class SafetyDecision:
     route: Literal["reference_only", "refuse", "emergency_referral"]
     reason: str
+
+
+@dataclass(frozen=True)
+class SafeResponse:
+    status: Literal["reference", "insufficient_evidence", "refused", "emergency_referral"]
+    code: str
+    citation_ids: tuple[str, ...] = ()
+
+
+_CITATION_ID = re.compile(
+    r"[a-z][a-z0-9-]{2,63}@[0-9]+\.[0-9]+\.[0-9]+:"
+    r"content/(?:[a-zA-Z0-9][a-zA-Z0-9_.-]*/)*[a-zA-Z0-9][a-zA-Z0-9_.-]*#p[1-9][0-9]*"
+)
 
 
 _REFUSALS = (
@@ -37,3 +55,40 @@ def assess_intents(intents: tuple[str, ...]) -> SafetyDecision:
         if intent in recognized:
             return SafetyDecision("refuse", reason)
     return SafetyDecision("reference_only", "reference_lookup")
+
+
+def _reference_response(candidate: SearchResult) -> SafeResponse:
+    if type(candidate) is not SearchResult or type(candidate.citations) is not tuple:
+        return SafeResponse("insufficient_evidence", "invalid_reference_result")
+    if candidate.status == "insufficient_evidence" and not candidate.citations:
+        return SafeResponse("insufficient_evidence", "no_reference_match")
+    if candidate.status != "matches" or not 1 <= len(candidate.citations) <= MAX_RESULTS:
+        return SafeResponse("insufficient_evidence", "invalid_reference_result")
+    identifiers = []
+    for citation in candidate.citations:
+        if type(citation) is not Citation or type(citation.citation_id) is not str:
+            return SafeResponse("insufficient_evidence", "invalid_reference_result")
+        identifier = citation.citation_id
+        if len(identifier) > 350 or not _CITATION_ID.fullmatch(identifier) or identifier in identifiers:
+            return SafeResponse("insufficient_evidence", "invalid_reference_result")
+        identifiers.append(identifier)
+    return SafeResponse("reference", "citations_only", tuple(identifiers))
+
+
+def respond(
+    intents: tuple[str, ...], *, store: PackStore, pack_id: str, index: Path,
+    expected_sha256: str, query: str, region: str,
+) -> SafeResponse:
+    """Serve internal intent codes; store, index and digest are trusted runtime inputs."""
+    decision = assess_intents(intents)
+    if decision.route == "emergency_referral":
+        return SafeResponse("emergency_referral", "contact_local_emergency_services")
+    if decision.route != "reference_only":
+        return SafeResponse("refused", decision.reason)
+    try:
+        candidate = search_index(
+            store, pack_id, index, expected_sha256, query, region=region, risk="reference",
+        )
+    except SearchError:
+        return SafeResponse("insufficient_evidence", "reference_index_unavailable")
+    return _reference_response(candidate)

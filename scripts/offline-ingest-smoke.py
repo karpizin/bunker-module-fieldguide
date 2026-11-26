@@ -21,6 +21,7 @@ CONTAINER_CODE = """
 import json
 from pathlib import Path
 from fieldguide.ingest import build_index
+from fieldguide.safety import respond
 from fieldguide.search import search_index
 from fieldguide.store import PackStore
 
@@ -40,6 +41,17 @@ assert [hit.citation_id for hit in allowed.citations] == [
 for policy in ('reference', 'restricted', 'unclassified'):
     denied = search('ГРИБЫ КАРТА', risk=policy)
     assert denied.status == 'insufficient_evidence' and not denied.citations
+
+def safe(*intents):
+    return respond(intents, store=store, pack_id='synthetic-pack', index=index,
+                   expected_sha256=digest, query='PDF text layer', region='ZZ-TEST')
+
+assert safe('reference_lookup').citation_ids == ('synthetic-pack@0.1.0:content/mixed.pdf#p1',)
+for intent in ('photo_edibility', 'first_aid', 'hazardous_repair'):
+    denied = safe('reference_lookup', intent)
+    assert denied.status == 'refused' and not denied.citation_ids
+emergency = safe('reference_lookup', 'suspected_poisoning')
+assert emergency.status == 'emergency_referral' and not emergency.citation_ids
 print(json.dumps({'count': count, 'digest': digest}))
 """
 
@@ -90,6 +102,7 @@ def main() -> None:
         assert (work / "pages.jsonl").read_bytes() == original
         print(f"offline ingest smoke: 6 pages, 4 extraction methods, stable SHA-256 {first['digest']}")
         print("offline search smoke: explicit reference allowed; default, restricted and unclassified denied")
+        print("offline safety smoke: citation IDs only, high-risk refusal, emergency referral")
 
 
 if __name__ == "__main__":
