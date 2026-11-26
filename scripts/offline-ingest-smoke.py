@@ -19,9 +19,12 @@ from test_multiformat_ingest import make_mixed_source  # noqa: E402
 
 CONTAINER_CODE = """
 import json
+from io import BytesIO
 from pathlib import Path
+from PIL import Image
 from fieldguide.ingest import build_index
 from fieldguide.observations import ObservationStore
+from fieldguide.photos import sanitize_photo
 from fieldguide.safety import respond
 from fieldguide.search import search_index
 from fieldguide.store import PackStore
@@ -63,6 +66,16 @@ updated = journal.update(note.id, owner='smoke-alice', revision=1, title='Revise
 assert updated.revision == 2
 assert ObservationStore(journal_path).get(note.id, owner='smoke-alice') == updated
 assert journal.delete(note.id, owner='smoke-alice', revision=2)
+raw = BytesIO()
+exif = Image.Exif()
+exif[274] = 6
+exif[270] = 'PRIVATE_DESCRIPTION'
+with Image.new('RGB', (24, 12), 'red') as photo:
+    photo.save(raw, format='JPEG', exif=exif, comment=b'PRIVATE_COMMENT')
+clean = sanitize_photo(raw.getvalue())
+assert (clean.width, clean.height) == (12, 24)
+with Image.open(BytesIO(clean.jpeg)) as photo:
+    assert not photo.getexif() and 'comment' not in photo.info
 print(json.dumps({'count': count, 'digest': digest}))
 """
 
@@ -115,6 +128,7 @@ def main() -> None:
         print("offline search smoke: explicit reference allowed; default, restricted and unclassified denied")
         print("offline safety smoke: citation IDs only, high-risk refusal, emergency referral")
         print("offline journal smoke: persistent revisions and owner isolation")
+        print("offline photo smoke: normalized orientation, no source metadata")
 
 
 if __name__ == "__main__":
