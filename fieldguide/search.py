@@ -1,0 +1,107 @@
+"""Internal lexical retrieval over a digest-pinned test page index."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+import unicodedata
+from collections.abc import Iterator
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Literal
+
+from .packs import REGION_RE
+
+MAX_INDEX_BYTES = 16 * 1024 * 1024
+MAX_QUERY_CHARS = 256
+MAX_RESULTS = 10
+WORD = re.compile(r"[^\W_]+")
+
+
+class SearchError(ValueError):
+    """The query or page index cannot be searched safely."""
+
+
+@dataclass(frozen=True)
+class Citation:
+    citation_id: str
+    source_title: str
+    source_uri: str
+    path: str
+    page_ref: str
+    page_label: str
+    text: str
+
+
+@dataclass(frozen=True)
+class SearchResult:
+    status: Literal["matches", "insufficient_evidence"]
+    citations: tuple[Citation, ...] = ()
+
+
+def _tokens(text: str) -> list[str]:
+    return WORD.findall(unicodedata.normalize("NFKC", text).casefold())
+
+
+def _pages(index: Path, expected_sha256: str) -> Iterator[tuple[list[str], Citation]]:
+    if not isinstance(expected_sha256, str) or not re.fullmatch(r"[0-9a-f]{64}", expected_sha256):
+        raise SearchError("expected index SHA-256 must be a lowercase hex digest")
+    try:
+        with index.open("rb") as handle:
+            data = handle.read(MAX_INDEX_BYTES + 1)
+        if not 0 < len(data) <= MAX_INDEX_BYTES:
+            raise SearchError("page index is empty or too large")
+        if hashlib.sha256(data).hexdigest() != expected_sha256:
+            raise SearchError("page index SHA-256 mismatch")
+        lines = data.decode("utf-8").split("\n")
+        if lines[-1] == "":
+            lines.pop()
+        seen = set()
+        for line in lines:
+            page = json.loads(line)
+            if not isinstance(page, dict) or page.get("schema_version") != "fieldguide.page-index/v1":
+                raise SearchError("invalid page index record")
+            names = (*Citation.__dataclass_fields__, "pack_id", "pack_version")
+            if any(not isinstance(page.get(key), str) or not page[key].strip() for key in names):
+                raise SearchError("invalid page index citation fields")
+            regions = page.get("regions")
+            if not isinstance(regions, list) or not regions or any(
+                not isinstance(item, str) or not REGION_RE.fullmatch(item) for item in regions
+            ):
+                raise SearchError("invalid page index regions")
+            expected_id = f"{page['pack_id']}@{page['pack_version']}:{page['path']}#{page['page_ref']}"
+            if page["citation_id"] != expected_id or expected_id in seen:
+                raise SearchError("invalid or duplicate citation ID")
+            seen.add(expected_id)
+            yield regions, Citation(**{key: page[key] for key in Citation.__dataclass_fields__})
+    except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+        raise SearchError("could not read page index") from exc
+
+
+def search_index(
+    index: Path, expected_sha256: str, query: str, *, region: str, limit: int = 5,
+) -> SearchResult:
+    """Return page evidence, never a generated answer; the caller supplies the trusted digest."""
+    if not isinstance(query, str) or not 0 < len(query) <= MAX_QUERY_CHARS:
+        raise SearchError("query must contain 1 to 256 characters")
+    if not isinstance(region, str) or not REGION_RE.fullmatch(region):
+        raise SearchError("region must be a pack region code")
+    if type(limit) is not int or not 1 <= limit <= MAX_RESULTS:
+        raise SearchError("limit must be between 1 and 10")
+    terms = {word for word in _tokens(query) if len(word) >= 2}
+    if not terms:
+        raise SearchError("query must contain a searchable term")
+
+    matches = []
+    for regions, citation in _pages(index, expected_sha256):
+        if region not in regions:
+            continue
+        words = _tokens(citation.text)
+        if terms.issubset(words):
+            # Prefer pages with a higher density of query terms; break ties by stable ID.
+            score = sum(word in terms for word in words) / len(words)
+            matches.append((-score, citation.citation_id, citation))
+    if not matches:
+        return SearchResult("insufficient_evidence")
+    return SearchResult("matches", tuple(row[2] for row in sorted(matches)[:limit]))
