@@ -3,7 +3,7 @@ set -euo pipefail
 
 image="${1:-bunker-fieldguide:smoke}"
 key="$(python3 -c 'import base64; print(base64.urlsafe_b64encode(bytes(range(32))).rstrip(b"=").decode())')"
-container="$(docker run --rm -d --network none -e BUNKER_MODULE_SIGNING_KEY="$key" "$image")"
+container="$(docker run --rm -d --pull=never --network none -e BUNKER_MODULE_SIGNING_KEY="$key" "$image")"
 trap 'docker stop "$container" >/dev/null 2>&1 || true' EXIT
 
 ready=0

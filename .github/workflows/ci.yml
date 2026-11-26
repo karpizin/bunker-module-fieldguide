@@ -68,3 +68,15 @@ jobs:
         run: bash scripts/offline-smoke.sh bunker-fieldguide:smoke
       - name: Offline multiformat ingest smoke
         run: python3 scripts/offline-ingest-smoke.py bunker-fieldguide:smoke
+      - name: Verify portable offline bundle from a clean import
+        run: |
+          bundle="$RUNNER_TEMP/fieldguide-bundle"
+          python3 scripts/offline-bundle.py export bunker-fieldguide:smoke "$bundle"
+          docker image rm bunker-fieldguide:smoke
+          python3 scripts/offline-bundle.py verify "$bundle" --require-absent
+          printf x >> "$bundle/fieldguide-image.tar"
+          if python3 scripts/offline-bundle.py verify "$bundle" > "$RUNNER_TEMP/bundle-error" 2>&1; then
+            echo "Corrupted bundle was accepted" >&2
+            exit 1
+          fi
+          grep -F "image archive SHA-256 mismatch" "$RUNNER_TEMP/bundle-error"

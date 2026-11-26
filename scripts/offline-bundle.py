@@ -1,0 +1,119 @@
+"""Export and validate a self-contained FieldGuide container image."""
+
+import argparse
+import hashlib
+import json
+import re
+import subprocess
+import tempfile
+from pathlib import Path
+
+
+SCHEMA = "fieldguide.offline-image/v1"
+PLATFORMS = {"linux/amd64", "linux/arm64"}
+ARCHIVE = "fieldguide-image.tar"
+MANIFEST = "manifest.json"
+SMOKE = Path(__file__).resolve().with_name("offline-smoke.sh")
+
+
+def docker_info(*args):
+    output = subprocess.check_output(["docker", *args], text=True)
+    return json.loads(output)
+
+
+def image_info(image):
+    return docker_info("image", "inspect", "--format", "{{json .}}", image)
+
+
+def platform(info):
+    return f"{info['Os']}/{info['Architecture']}"
+
+
+def sha256(path):
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def export(image, target):
+    if target.exists() or target.is_symlink():
+        raise ValueError("output path already exists")
+    info = image_info(image)
+    image_id = info["Id"]
+    image_platform = platform(info)
+    if image_platform not in PLATFORMS:
+        raise ValueError(f"unsupported image platform: {image_platform}")
+
+    with tempfile.TemporaryDirectory(prefix=".fieldguide-", dir=target.parent) as stage:
+        bundle = Path(stage) / "bundle"
+        bundle.mkdir()
+        archive = bundle / ARCHIVE
+        # Save by ID so loading the bundle does not assign a deployment tag.
+        subprocess.run(["docker", "image", "save", "-o", str(archive), image_id], check=True)
+        manifest = {
+            "schema": SCHEMA,
+            "platform": image_platform,
+            "image_id": image_id,
+            "archive_sha256": sha256(archive),
+        }
+        (bundle / MANIFEST).write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+        bundle.rename(target)
+    print(f"exported {image_id} ({image_platform}) to {target}", flush=True)
+
+
+def verify(bundle, require_absent):
+    manifest = json.loads((bundle / MANIFEST).read_text(encoding="utf-8"))
+    if (
+        not isinstance(manifest, dict)
+        or manifest.get("schema") != SCHEMA
+        or manifest.get("platform") not in ("linux/amd64", "linux/arm64")
+        or not re.fullmatch(r"sha256:[0-9a-f]{64}", str(manifest.get("image_id")))
+        or not re.fullmatch(r"[0-9a-f]{64}", str(manifest.get("archive_sha256")))
+    ):
+        raise ValueError("invalid offline bundle manifest")
+    archive = bundle / ARCHIVE
+    if sha256(archive) != manifest["archive_sha256"]:
+        raise ValueError("image archive SHA-256 mismatch")
+
+    server_platform = subprocess.check_output(
+        ["docker", "version", "--format", "{{.Server.Os}}/{{.Server.Arch}}"], text=True
+    ).strip()
+    if server_platform != manifest["platform"]:
+        raise ValueError(f"bundle targets {manifest['platform']}, Docker is {server_platform}")
+    image_id = manifest["image_id"]
+    if require_absent:
+        existing = subprocess.check_output(
+            ["docker", "image", "ls", "--all", "--no-trunc", "--format", "{{.ID}}"], text=True
+        )
+        if image_id in existing.splitlines():
+            raise ValueError("image already exists; cannot verify a clean import")
+    subprocess.run(["docker", "image", "load", "-i", str(archive)], check=True)
+    if platform(image_info(image_id)) != manifest["platform"]:
+        raise ValueError("loaded image platform does not match manifest")
+    subprocess.run(["bash", str(SMOKE), image_id], check=True)
+    print(f"verified {image_id} ({manifest['platform']}) offline")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest="command", required=True)
+    pack = commands.add_parser("export")
+    pack.add_argument("image")
+    pack.add_argument("directory", type=Path)
+    check = commands.add_parser("verify")
+    check.add_argument("directory", type=Path)
+    check.add_argument("--require-absent", action="store_true")
+    args = parser.parse_args()
+    try:
+        if args.command == "export":
+            export(args.image, args.directory)
+        else:
+            verify(args.directory, args.require_absent)
+    except (OSError, ValueError, subprocess.CalledProcessError) as exc:
+        parser.exit(1, f"offline bundle: {exc}\n")
+
+
+if __name__ == "__main__":
+    main()
