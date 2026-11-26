@@ -25,8 +25,10 @@ PDF OCR дополнительно нужен Poppler `pdftoppm`. Русский
 и проверки готового образа описан в [инструкции офлайн-переноса](docs/OFFLINE_BUNDLE.md).
 Контракт с Core проверяется его `cmd/module-validator`; офлайн-старт контейнера
 проверяется `bash scripts/offline-smoke.sh bunker-fieldguide:smoke` после сборки.
-CI не получает доступ к приватному репозиторию Core и поэтому проверяет
-manifest на своей стороне; полный Go-валидатор остается локальным gate.
+Обычные push и PR не запускают GitHub Actions. Для контрольной точки перед
+поставкой полную проверку AMD64 (сборка, офлайн-тесты и перенос образа)
+запускают вручную: `gh workflow run ci.yml --ref main`. GitHub Actions
+проверяет структуру manifest; полный Go-валидатор Core запускается локально.
 Для запуска сервиса нужен `BUNKER_MODULE_SIGNING_KEY` — выдаваемый Core
 module-specific ключ в base64url; без него запуск намеренно запрещен.
 Параметры `FIELDGUIDE_LISTEN_HOST` (по умолчанию `127.0.0.1`) и

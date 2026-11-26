@@ -1,31 +1,6 @@
 name: fieldguide-ci
 
 on:
-  push:
-    branches: [main]
-    paths:
-      - fieldguide/**
-      - fixtures/**
-      - tests/**
-      - scripts/**
-      - requirements-test.txt
-      - requirements-ingest.txt
-      - module.yaml
-      - Dockerfile
-      - .dockerignore
-      - .github/workflows/ci.yml
-  pull_request:
-    paths:
-      - fieldguide/**
-      - fixtures/**
-      - tests/**
-      - scripts/**
-      - requirements-test.txt
-      - requirements-ingest.txt
-      - module.yaml
-      - Dockerfile
-      - .dockerignore
-      - .github/workflows/ci.yml
   workflow_dispatch:
 
 permissions:
@@ -38,6 +13,7 @@ concurrency:
 jobs:
   verify:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-python@v6
