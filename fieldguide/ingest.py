@@ -10,6 +10,7 @@ import re
 import subprocess
 import sys
 import tempfile
+from collections.abc import Iterator
 from io import BytesIO
 from pathlib import Path
 from typing import Any
@@ -187,10 +188,35 @@ def _djvu_pages(raw: bytes, expected_refs: list[str], language: str) -> list[tup
             raise IngestError("DjVu returned invalid page text or count") from exc
 
 
-def extract_pages(active: ActivePack) -> list[dict[str, Any]]:
+def page_metadata(active: ActivePack) -> Iterator[dict[str, Any]]:
     if active.manifest["pack_scope"] != "test_only":
         raise IngestError("only test packs can be indexed")
     sources = {source["source_id"]: source for source in active.manifest["sources"]}
+    canonical_manifest = json.dumps(active.manifest, sort_keys=True, separators=(",", ":"))
+    manifest_digest = hashlib.sha256(canonical_manifest.encode("utf-8")).hexdigest()
+    for entry in sorted(active.manifest["files"], key=lambda item: item["path"]):
+        source = sources[entry["source_id"]]
+        for page in entry["pages"]:
+            yield {
+                "schema_version": "fieldguide.page-index/v2",
+                "citation_id": f"{active.pack_id}@{active.version}:{entry['path']}#{page['ref']}",
+                "pack_id": active.pack_id,
+                "pack_version": active.version,
+                "pack_manifest_sha256": manifest_digest,
+                "language": active.manifest["language"],
+                "regions": active.manifest["regions"],
+                "source_id": source["source_id"],
+                "source_title": source["title"],
+                "source_uri": source["source_uri"],
+                "path": entry["path"],
+                "page_ref": page["ref"],
+                "page_label": page["label"],
+                "content_sha256": entry["sha256"],
+            }
+
+
+def extract_pages(active: ActivePack) -> list[dict[str, Any]]:
+    metadata = page_metadata(active)
     output: list[dict[str, Any]] = []
     for entry in sorted(active.manifest["files"], key=lambda item: item["path"]):
         raw = active.directory.joinpath(*entry["path"].split("/")).read_bytes()
@@ -209,22 +235,11 @@ def extract_pages(active: ActivePack) -> list[dict[str, Any]]:
             pages = _djvu_pages(raw, expected_refs, active.manifest["language"])
         else:
             raise IngestError("unsupported ingest media type")
-        source = sources[entry["source_id"]]
-        for page_meta, (page_text, extraction_method) in zip(entry["pages"], pages):
+        if len(pages) != len(expected_refs):
+            raise IngestError("extracted page count does not match manifest")
+        for page_text, extraction_method in pages:
             output.append({
-                "schema_version": "fieldguide.page-index/v1",
-                "citation_id": f"{active.pack_id}@{active.version}:{entry['path']}#{page_meta['ref']}",
-                "pack_id": active.pack_id,
-                "pack_version": active.version,
-                "language": active.manifest["language"],
-                "regions": active.manifest["regions"],
-                "source_id": source["source_id"],
-                "source_title": source["title"],
-                "source_uri": source["source_uri"],
-                "path": entry["path"],
-                "page_ref": page_meta["ref"],
-                "page_label": page_meta["label"],
-                "content_sha256": entry["sha256"],
+                **next(metadata),
                 "extraction_method": extraction_method,
                 "text": page_text,
             })

@@ -9,9 +9,11 @@ import unicodedata
 from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
-from .packs import REGION_RE
+from .ingest import page_metadata
+from .packs import PackError, REGION_RE
+from .store import PackStore
 
 MAX_INDEX_BYTES = 16 * 1024 * 1024
 MAX_QUERY_CHARS = 256
@@ -44,7 +46,9 @@ def _tokens(text: str) -> list[str]:
     return WORD.findall(unicodedata.normalize("NFKC", text).casefold())
 
 
-def _pages(index: Path, expected_sha256: str) -> Iterator[tuple[list[str], Citation]]:
+def _pages(
+    index: Path, expected_sha256: str, expected: dict[str, dict[str, Any]],
+) -> Iterator[tuple[list[str], Citation]]:
     if not isinstance(expected_sha256, str) or not re.fullmatch(r"[0-9a-f]{64}", expected_sha256):
         raise SearchError("expected index SHA-256 must be a lowercase hex digest")
     try:
@@ -57,30 +61,28 @@ def _pages(index: Path, expected_sha256: str) -> Iterator[tuple[list[str], Citat
         lines = data.decode("utf-8").split("\n")
         if lines[-1] == "":
             lines.pop()
-        seen = set()
         for line in lines:
             page = json.loads(line)
-            if not isinstance(page, dict) or page.get("schema_version") != "fieldguide.page-index/v1":
+            if not isinstance(page, dict):
                 raise SearchError("invalid page index record")
-            names = (*Citation.__dataclass_fields__, "pack_id", "pack_version")
-            if any(not isinstance(page.get(key), str) or not page[key].strip() for key in names):
-                raise SearchError("invalid page index citation fields")
-            regions = page.get("regions")
-            if not isinstance(regions, list) or not regions or any(
-                not isinstance(item, str) or not REGION_RE.fullmatch(item) for item in regions
-            ):
-                raise SearchError("invalid page index regions")
-            expected_id = f"{page['pack_id']}@{page['pack_version']}:{page['path']}#{page['page_ref']}"
-            if page["citation_id"] != expected_id or expected_id in seen:
+            identifier = page.get("citation_id")
+            metadata = expected.pop(identifier, None) if isinstance(identifier, str) else None
+            if metadata is None:
                 raise SearchError("invalid or duplicate citation ID")
-            seen.add(expected_id)
-            yield regions, Citation(**{key: page[key] for key in Citation.__dataclass_fields__})
+            if any(page.get(key) != value for key, value in metadata.items()):
+                raise SearchError("index citation metadata does not match active pack")
+            if not isinstance(page.get("text"), str) or not page["text"].strip():
+                raise SearchError("invalid page index text")
+            yield metadata["regions"], Citation(**{key: page[key] for key in Citation.__dataclass_fields__})
+        if expected:
+            raise SearchError("page index is incomplete for active pack")
     except (OSError, UnicodeError, json.JSONDecodeError) as exc:
         raise SearchError("could not read page index") from exc
 
 
 def search_index(
-    index: Path, expected_sha256: str, query: str, *, region: str, limit: int = 5,
+    store: PackStore, pack_id: str, index: Path, expected_sha256: str, query: str,
+    *, region: str, limit: int = 5,
 ) -> SearchResult:
     """Return page evidence, never a generated answer; the caller supplies the trusted digest."""
     if not isinstance(query, str) or not 0 < len(query) <= MAX_QUERY_CHARS:
@@ -93,8 +95,16 @@ def search_index(
     if not terms:
         raise SearchError("query must contain a searchable term")
 
+    try:
+        active = store.get_active(pack_id)
+    except (PackError, OSError) as exc:
+        raise SearchError("active pack could not be verified") from exc
+    if active is None:
+        raise SearchError("pack is not active")
+    expected = {page["citation_id"]: page for page in page_metadata(active)}
+
     matches = []
-    for regions, citation in _pages(index, expected_sha256):
+    for regions, citation in _pages(index, expected_sha256, expected):
         if region not in regions:
             continue
         words = _tokens(citation.text)
