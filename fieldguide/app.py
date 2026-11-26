@@ -1,4 +1,4 @@
-"""Dependency-free bootstrap HTTP service for the FieldGuide module."""
+"""HTTP service for the FieldGuide module."""
 
 from __future__ import annotations
 
@@ -8,14 +8,23 @@ import hashlib
 import hmac
 import json
 import os
+import shutil
+import sqlite3
 import time
+from contextlib import ExitStack
 from dataclasses import dataclass
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from threading import BoundedSemaphore
 from typing import Any
+
+from .observations import ExportLimitExceeded, ObservationError, ObservationStore
 
 MODULE_ID = "fieldguide"
 MAX_BODY_BYTES = 8192
+EXPORT_PATH = "/v1/observations/export"
+EXPORT_SCOPE = "fieldguide.export"
 
 
 def _decode_base64url(value: str) -> bytes:
@@ -30,6 +39,7 @@ class Settings:
     host: str
     port: int
     signing_key: bytes
+    observation_db: Path | None = None
 
     @classmethod
     def from_env(cls) -> Settings:
@@ -41,7 +51,11 @@ class Settings:
         port = int(os.environ.get("FIELDGUIDE_LISTEN_PORT", "8099"))
         if not 0 < port < 65536:
             raise ValueError("FIELDGUIDE_LISTEN_PORT must be between 1 and 65535")
-        return cls(host=host, port=port, signing_key=key)
+        configured_db = os.environ.get("FIELDGUIDE_OBSERVATION_DB")
+        observation_db = Path(configured_db) if configured_db else None
+        if observation_db is not None and not observation_db.is_absolute():
+            raise ValueError("FIELDGUIDE_OBSERVATION_DB must be an absolute path")
+        return cls(host=host, port=port, signing_key=key, observation_db=observation_db)
 
 
 def verify_token(token: str, signing_key: bytes, required_scope: str) -> dict[str, Any]:
@@ -85,6 +99,8 @@ class FieldGuideServer(ThreadingHTTPServer):
 
     def __init__(self, address: tuple[str, int], settings: Settings):
         self.settings = settings
+        self.journal = ObservationStore(settings.observation_db) if settings.observation_db else None
+        self.export_slot = BoundedSemaphore(1)
         super().__init__(address, FieldGuideHandler)
 
 
@@ -103,24 +119,74 @@ class FieldGuideHandler(BaseHTTPRequestHandler):
     def do_GET(self) -> None:
         if self.path == "/health/ready":
             self._respond(HTTPStatus.OK, {"status": "ready", "module": MODULE_ID})
+        elif self.path.partition("?")[0] == EXPORT_PATH and self.server.journal is not None:
+            self._export_journal(self.server.journal)
         else:
             self._respond(HTTPStatus.NOT_FOUND, {"ok": False, "error": {"code": "not_found", "message": "Route not found", "retryable": False}})
+
+    def _authenticate(self, scope: str) -> dict[str, Any] | None:
+        values = self.headers.get_all("Authorization", [])
+        authorization = values[0] if len(values) == 1 else ""
+        if not authorization.lower().startswith("bearer "):
+            self._respond(HTTPStatus.UNAUTHORIZED, {"ok": False, "error": {"code": "unauthorized", "message": "Module token required", "retryable": False}})
+            return None
+        try:
+            return verify_token(authorization[7:].strip(), self.server.settings.signing_key, scope)
+        except PermissionError:
+            self._respond(HTTPStatus.FORBIDDEN, {"ok": False, "error": {"code": "forbidden", "message": "Required scope missing", "retryable": False}})
+        except ValueError:
+            self._respond(HTTPStatus.UNAUTHORIZED, {"ok": False, "error": {"code": "unauthorized", "message": "Invalid module token", "retryable": False}})
+        return None
+
+    def _export_error(self, status: HTTPStatus, code: str, message: str) -> None:
+        self._respond(status, {"ok": False, "error": {
+            "code": code, "message": message, "retryable": status == HTTPStatus.SERVICE_UNAVAILABLE,
+        }})
+
+    def _export_journal(self, journal: ObservationStore) -> None:
+        claims = self._authenticate(EXPORT_SCOPE)
+        if claims is None:
+            return
+        lengths = self.headers.get_all("Content-Length", [])
+        if self.path != EXPORT_PATH or self.headers.get_all("Transfer-Encoding") or lengths not in ([], ["0"]):
+            self._export_error(HTTPStatus.BAD_REQUEST, "invalid_arguments", "Export accepts no URL or body arguments")
+            return
+        if not self.server.export_slot.acquire(blocking=False):
+            self._export_error(HTTPStatus.SERVICE_UNAVAILABLE, "export_busy", "Another export is in progress")
+            return
+        with ExitStack() as stack:
+            stack.callback(self.server.export_slot.release)
+            try:
+                archive = stack.enter_context(journal.export_journal(owner=claims["sub"]))
+                length = archive.seek(0, os.SEEK_END)
+                archive.seek(0)
+            except ExportLimitExceeded:
+                self._export_error(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, "export_limit", "Journal exceeds export limits")
+                return
+            except ObservationError:
+                self._export_error(HTTPStatus.BAD_REQUEST, "invalid_export", "Journal cannot be exported")
+                return
+            except (OSError, sqlite3.Error):
+                self._export_error(HTTPStatus.SERVICE_UNAVAILABLE, "export_unavailable", "Journal export is unavailable")
+                return
+            try:
+                self.connection.settimeout(15)
+                self.send_response(HTTPStatus.OK)
+                self.send_header("Content-Type", "application/zip")
+                self.send_header("Content-Disposition", 'attachment; filename="fieldguide-journal.zip"')
+                self.send_header("Content-Length", str(length))
+                self.send_header("Cache-Control", "no-store, private")
+                self.send_header("X-Content-Type-Options", "nosniff")
+                self.end_headers()
+                shutil.copyfileobj(archive, self.wfile, length=64 * 1024)
+            except OSError:
+                self.close_connection = True
 
     def do_POST(self) -> None:
         if self.path != "/tools/capabilities":
             self._respond(HTTPStatus.NOT_FOUND, {"ok": False, "error": {"code": "not_found", "message": "Route not found", "retryable": False}})
             return
-        authorization = self.headers.get("Authorization", "")
-        if not authorization.lower().startswith("bearer "):
-            self._respond(HTTPStatus.UNAUTHORIZED, {"ok": False, "error": {"code": "unauthorized", "message": "Module token required", "retryable": False}})
-            return
-        try:
-            verify_token(authorization[7:].strip(), self.server.settings.signing_key, "fieldguide.read")
-        except PermissionError:
-            self._respond(HTTPStatus.FORBIDDEN, {"ok": False, "error": {"code": "forbidden", "message": "Required scope missing", "retryable": False}})
-            return
-        except ValueError:
-            self._respond(HTTPStatus.UNAUTHORIZED, {"ok": False, "error": {"code": "unauthorized", "message": "Invalid module token", "retryable": False}})
+        if self._authenticate("fieldguide.read") is None:
             return
         if self.headers.get("Transfer-Encoding") or self.headers.get("Content-Type", "").split(";")[0].strip().lower() != "application/json":
             self._respond(HTTPStatus.UNSUPPORTED_MEDIA_TYPE, {"ok": False, "error": {"code": "invalid_body", "message": "JSON body required", "retryable": False}})
