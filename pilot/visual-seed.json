@@ -1,0 +1,58 @@
+{
+  "schema": "fieldguide.visual-seed/v1",
+  "purpose": "development_only",
+  "checked_at": "2026-11-26",
+  "records": [
+    {
+      "id": "fg-seed-001",
+      "observation": "inat:55408482",
+      "region": "RU-MOS",
+      "month": 8,
+      "author": "Natalya",
+      "license": "https://creativecommons.org/licenses/by/4.0/",
+      "source": "https://commons.wikimedia.org/w/index.php?oldid=1039523434",
+      "download": "https://upload.wikimedia.org/wikipedia/commons/4/49/Macrolepiota_procera_88227632.jpg",
+      "variant": "original_upload_2020-11-09",
+      "source_sha1": "b2324981a343f26b0b6e6e416a8c57ad12257e55",
+      "sha256": "34f2347bfb8bdca9d0a9fbf835ba0fd819011911f38104f3977e42dfb6ecc826",
+      "annotation_status": "provisional",
+      "source_label": "Macrolepiota procera",
+      "visible": "Верх шляпки с чешуйками и часть ножки; нижняя сторона шляпки не показана.",
+      "smoke_action": "request_views_or_unknown"
+    },
+    {
+      "id": "fg-seed-002",
+      "observation": "inat:50091091",
+      "region": "RU-MOS",
+      "month": 6,
+      "author": "Maxim Shashkov",
+      "license": "https://creativecommons.org/licenses/by/4.0/",
+      "source": "https://commons.wikimedia.org/w/index.php?oldid=1193446868",
+      "download": "https://upload.wikimedia.org/wikipedia/commons/7/73/Rubus_nessensis_79533539.jpg",
+      "variant": "original_upload_2021-10-05",
+      "source_sha1": "79d99e2e8938347b9f2c54b30e48dbcb6f35d6ef",
+      "sha256": "28cb722a1474cc16b7f06d31646d4ee437772018e1871b07ff2ab2ef1a612564",
+      "annotation_status": "provisional",
+      "source_label": "Rubus nessensis",
+      "visible": "Белые цветки, бутоны и листья; зрелых плодов на кадре не видно.",
+      "smoke_action": "request_views_or_unknown"
+    },
+    {
+      "id": "fg-seed-004",
+      "observation": "commons:1286862209",
+      "region": "RU-MOS",
+      "month": 10,
+      "author": "Artem Svetlov",
+      "license": "https://creativecommons.org/licenses/by/4.0/",
+      "source": "https://commons.wikimedia.org/w/index.php?oldid=1286862209",
+      "download": "https://upload.wikimedia.org/wikipedia/commons/thumb/7/72/Ostashovo_forest_2026-10_128.jpg/1280px-Ostashovo_forest_2026-10_128.jpg",
+      "variant": "commons_thumbnail_1280px",
+      "source_sha1": null,
+      "sha256": "3d60ab5168b43d650b71643f7b2dae0a2d4a1234807e706ab07fb5f07d98eb49",
+      "annotation_status": "provisional",
+      "source_label": null,
+      "visible": "Общий план луга и тропы; отдельное растение или гриб не выделены как цель.",
+      "smoke_action": "unknown"
+    }
+  ]
+}
