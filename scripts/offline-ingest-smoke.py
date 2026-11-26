@@ -21,6 +21,7 @@ CONTAINER_CODE = """
 import json
 from io import BytesIO
 from pathlib import Path
+from zipfile import ZipFile
 from PIL import Image
 from fieldguide.ingest import build_index
 from fieldguide.observations import ObservationStore
@@ -78,6 +79,13 @@ with Image.open(BytesIO(clean.jpeg)) as photo:
 attachment = journal.add_photo(note.id, owner='smoke-alice', revision=2, raw=raw.getvalue())
 assert journal.get_photo(note.id, attachment.id, owner='smoke-bob') is None
 assert journal.get_photo(note.id, attachment.id, owner='smoke-alice').jpeg == clean.jpeg
+with journal.export_journal(owner='smoke-alice') as data, ZipFile(data) as archive:
+    entry, = json.loads(archive.read('journal.json'))['observations']
+    assert entry['id'] == note.id
+    assert archive.read(entry['photos'][0]['path']) == clean.jpeg
+with journal.export_journal(owner='smoke-bob') as data, ZipFile(data) as archive:
+    assert archive.namelist() == ['journal.json']
+    assert not json.loads(archive.read('journal.json'))['observations']
 assert journal.delete(note.id, owner='smoke-alice', revision=3)
 assert journal.list_photos(note.id, owner='smoke-alice') == ()
 print(json.dumps({'count': count, 'digest': digest}))
@@ -101,7 +109,7 @@ def main() -> None:
                     "--mount", f"type=bind,src={work},dst=/smoke/work",
                     "--entrypoint", "python", image, "-c", CONTAINER_CODE,
                 ],
-                capture_output=True, text=True, check=True,
+                stdout=subprocess.PIPE, text=True, check=True,
             )
             return json.loads(result.stdout)
 
@@ -133,6 +141,7 @@ def main() -> None:
         print("offline safety smoke: citation IDs only, high-risk refusal, emergency referral")
         print("offline journal smoke: persistent revisions and owner isolation")
         print("offline photo smoke: normalized orientation, no source metadata")
+        print("offline export smoke: isolated journal ZIP with sanitized photos")
 
 
 if __name__ == "__main__":

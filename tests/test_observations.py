@@ -1,3 +1,5 @@
+import json
+import os
 import sqlite3
 import tempfile
 import unittest
@@ -6,11 +8,13 @@ from contextlib import closing
 from io import BytesIO
 from pathlib import Path
 from unittest.mock import patch
+from zipfile import ZipFile
 
 from PIL import Image
 
 from fieldguide.observations import (
-    MAX_PHOTOS_PER_OBSERVATION, ObservationError, ObservationStore, PhotoQuotaExceeded, RevisionConflict,
+    MAX_PHOTOS_PER_OBSERVATION, ExportLimitExceeded, ObservationError, ObservationStore, PhotoQuotaExceeded,
+    RevisionConflict,
 )
 from fieldguide.photos import PhotoError
 
@@ -164,3 +168,71 @@ class ObservationStoreTests(unittest.TestCase):
         upgraded = ObservationStore(self.database)
         self.assertEqual(upgraded.get(record.id, owner="alice"), record)
         self.assertIsNotNone(upgraded.add_photo(record.id, owner="alice", revision=1, raw=self.photo()))
+
+    def test_export_is_private_and_contains_only_the_owners_notes_and_clean_photos(self) -> None:
+        alice = self.store.create(owner="alice", title="A", notes="private text A")
+        bob = self.store.create(owner="bob", title="B", notes="private text B")
+        alice_photo = self.store.add_photo(alice.id, owner="alice", revision=1, raw=self.photo())
+        bob_photo = self.store.add_photo(bob.id, owner="bob", revision=1, raw=self.photo("blue"))
+        for owner, observation, photo in (("alice", alice, alice_photo), ("bob", bob, bob_photo)):
+            with self.subTest(owner=owner), self.store.export_journal(owner=owner) as data:
+                expected = f"photos/{observation.id}/{photo.id}.jpg"
+                self.assertEqual(os.fstat(data.fileno()).st_mode & 0o077, 0)
+                with ZipFile(data) as archive:
+                    self.assertCountEqual(archive.namelist(), ["journal.json", expected])
+                    manifest = json.loads(archive.read("journal.json"))
+                    row, = manifest["observations"]
+                    self.assertEqual(manifest["schema_version"], "fieldguide.journal-export/v1")
+                    self.assertEqual(row["id"], observation.id)
+                    self.assertEqual(row["notes"], observation.notes)
+                    self.assertEqual(row["revision"], 2)
+                    self.assertNotIn("owner", row)
+                    attachment, = row["photos"]
+                    self.assertEqual(attachment["path"], expected)
+                    self.assertEqual(attachment["media_type"], "image/jpeg")
+                    jpeg = archive.read(expected)
+                    self.assertEqual(jpeg, self.store.get_photo(observation.id, photo.id, owner=owner).jpeg)
+                    self.assertNotIn(b"PRIVATE_COMMENT", jpeg)
+            self.assertTrue(data.closed)
+
+    def test_export_limits_fail_before_exposing_archive_and_are_owner_scoped(self) -> None:
+        alice = self.store.create(owner="alice", title="A")
+        self.store.add_photo(alice.id, owner="alice", revision=1, raw=self.photo())
+        for limit in ("MAX_EXPORT_OBSERVATIONS", "MAX_EXPORT_PHOTO_BYTES"):
+            with self.subTest(limit=limit), patch(f"fieldguide.observations.{limit}", 0):
+                with self.assertRaises(ExportLimitExceeded), self.store.export_journal(owner="alice"):
+                    self.fail("partial archive was exposed")
+                with self.store.export_journal(owner="bob") as data, ZipFile(data) as archive:
+                    self.assertEqual(archive.namelist(), ["journal.json"])
+                    self.assertEqual(json.loads(archive.read("journal.json"))["observations"], [])
+
+    def test_export_rejects_noncanonical_archive_paths(self) -> None:
+        record = self.store.create(owner="alice", title="A")
+        photo = self.store.add_photo(record.id, owner="alice", revision=1, raw=self.photo())
+        with closing(sqlite3.connect(self.database)) as db, db:
+            db.execute("UPDATE observation_photos SET id = ? WHERE id = ?", ("../../../bad", photo.id))
+        with self.assertRaises(ObservationError), self.store.export_journal(owner="alice"):
+            self.fail("archive with an invalid filename was exposed")
+
+    def test_export_uses_one_snapshot_while_another_connection_writes(self) -> None:
+        with closing(sqlite3.connect(self.database)) as db:
+            self.assertEqual(db.execute("PRAGMA journal_mode=WAL").fetchone(), ("wal",))
+        record = self.store.create(owner="alice", title="Before")
+        first = self.store.add_photo(record.id, owner="alice", revision=1, raw=self.photo())
+        write = ZipFile.writestr
+        inserted = []
+
+        def write_with_concurrent_update(archive, path, data):
+            if path.endswith(".jpg") and not inserted:
+                self.store.update(record.id, owner="alice", revision=2, title="After", notes="")
+                inserted.append(self.store.add_photo(record.id, owner="alice", revision=3, raw=self.photo()))
+            return write(archive, path, data)
+
+        with patch.object(ZipFile, "writestr", write_with_concurrent_update):
+            with self.store.export_journal(owner="alice") as data, ZipFile(data) as archive:
+                row, = json.loads(archive.read("journal.json"))["observations"]
+                self.assertEqual((row["title"], row["revision"]), ("Before", 2))
+                self.assertEqual([photo["id"] for photo in row["photos"]], [first.id])
+                self.assertEqual(len(archive.namelist()), 2)
+        self.assertEqual(self.store.get(record.id, owner="alice").revision, 4)
+        self.assertEqual(len(inserted), 1)

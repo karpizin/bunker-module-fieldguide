@@ -2,15 +2,20 @@
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import sqlite3
 import stat
-from contextlib import closing
-from dataclasses import dataclass
+from collections.abc import Iterator
+from contextlib import closing, contextmanager
+from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from pathlib import Path
+from tempfile import TemporaryFile
+from typing import BinaryIO
 from uuid import uuid4
+from zipfile import ZipFile
 
 from .photos import sanitize_photo
 
@@ -21,6 +26,8 @@ _PHOTO_COLUMNS = "id, width, height, length(jpeg), created_at"
 _MAX_REVISION = 2**63 - 1
 MAX_PHOTOS_PER_OBSERVATION = 6
 MAX_PHOTO_BYTES_PER_OBSERVATION = 24 * 1024 * 1024
+MAX_EXPORT_OBSERVATIONS = 500
+MAX_EXPORT_PHOTO_BYTES = 128 * 1024 * 1024
 
 
 class ObservationError(ValueError):
@@ -33,6 +40,10 @@ class RevisionConflict(ObservationError):
 
 class PhotoQuotaExceeded(ObservationError):
     """An observation has reached its attachment limit."""
+
+
+class ExportLimitExceeded(ObservationError):
+    """The journal is too large for a single export."""
 
 
 @dataclass(frozen=True)
@@ -270,3 +281,47 @@ class ObservationStore:
                 (owner, identifier, photo_id),
             ).fetchone()
         return StoredPhoto(PhotoInfo(*row[:-1]), row[-1]) if row is not None else None
+
+    @contextmanager
+    def export_journal(self, *, owner: str) -> Iterator[BinaryIO]:
+        """Yield a completed private ZIP assembled from one owner-scoped read snapshot."""
+        _caller(owner)
+        with TemporaryFile(mode="w+b", dir=self.database.parent) as output:
+            with closing(self._connect()) as db, ZipFile(output, "w") as archive:
+                db.execute("BEGIN")
+                rows = db.execute(
+                    f"SELECT {_COLUMNS} FROM observations WHERE owner = ? ORDER BY id LIMIT ?",
+                    (owner, MAX_EXPORT_OBSERVATIONS + 1),
+                ).fetchall()
+                if len(rows) > MAX_EXPORT_OBSERVATIONS:
+                    raise ExportLimitExceeded("journal exceeds the observation export limit")
+                size, = db.execute(
+                    "SELECT coalesce(sum(length(jpeg)), 0) FROM observation_photos WHERE owner = ?",
+                    (owner,),
+                ).fetchone()
+                if size > MAX_EXPORT_PHOTO_BYTES:
+                    raise ExportLimitExceeded("journal exceeds the photo byte export limit")
+
+                observations = []
+                for row in rows:
+                    record = Observation(*row)
+                    _identifier(record.id)
+                    attachments = db.execute(
+                        f"""SELECT {_PHOTO_COLUMNS}, jpeg FROM observation_photos
+                            WHERE owner = ? AND observation_id = ? ORDER BY created_at, id""",
+                        (owner, record.id),
+                    )
+                    photos = []
+                    for *metadata, jpeg in attachments:
+                        info = PhotoInfo(*metadata)
+                        _identifier(info.id)
+                        path = f"photos/{record.id}/{info.id}.jpg"
+                        archive.writestr(path, jpeg)
+                        photos.append({**asdict(info), "path": path, "media_type": "image/jpeg"})
+                    observations.append({**asdict(record), "photos": photos})
+                archive.writestr("journal.json", json.dumps(
+                    {"schema_version": "fieldguide.journal-export/v1", "observations": observations},
+                    ensure_ascii=False,
+                ).encode("utf-8"))
+            output.seek(0)
+            yield output
