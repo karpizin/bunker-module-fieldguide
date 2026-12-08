@@ -14,7 +14,7 @@ from .store import ActivePack
 MAX_QUERY_CHARS = 256
 MAX_RESULTS = 5
 MAX_CARD_BYTES = 4096
-PILOT_PACK_ID = "moscow-oblast-pilot"
+PILOT_PACK_IDS = frozenset(("moscow-oblast-pilot", "camp-basics-pilot"))
 _WORD = re.compile(r"[^\W_]+")
 _QUERY_FILLER = frozenset(("что", "такое", "где", "есть", "ли", "найти", "расскажи", "про", "об", "или"))
 
@@ -47,8 +47,8 @@ class PilotReference:
         if not directory.is_absolute():
             raise PackError("pilot reference pack must be an absolute path")
         manifest = validate_pack(directory)
-        if manifest["pack_scope"] != PILOT_SCOPE or manifest["pack_id"] != PILOT_PACK_ID:
-            raise PackError("only the pinned Moscow Oblast pilot is allowed")
+        if manifest["pack_scope"] != PILOT_SCOPE or manifest["pack_id"] not in PILOT_PACK_IDS:
+            raise PackError("only a pinned editorial pilot is allowed")
         editions = {source["source_id"]: source["edition"] for source in manifest["sources"]}
         cards = []
         for page in extract_pages(ActivePack(manifest["pack_id"], manifest["version"], directory, manifest)):

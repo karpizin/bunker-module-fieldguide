@@ -227,11 +227,34 @@ class PilotReferenceHTTPTests(unittest.TestCase):
             manifest = staged / "manifest.json"
             manifest.write_bytes(manifest.read_bytes() + b" ")
             for directory, message in (
-                (staged, "pinned edition"), (ROOT / "fixtures" / "synthetic-pack", "Moscow Oblast pilot"),
+                (staged, "pinned edition"), (ROOT / "fixtures" / "synthetic-pack", "pinned editorial pilot"),
             ):
                 settings = Settings("127.0.0.1", 0, KEY, pilot_reference_pack=directory)
                 with self.subTest(directory=directory), self.assertRaisesRegex(PackError, message):
                     FieldGuideServer(("127.0.0.1", 0), settings)
+
+    def test_camp_basics_serves_an_authenticated_offline_card(self) -> None:
+        settings = Settings("127.0.0.1", 0, KEY, pilot_reference_pack=ROOT / "pilot" / "camp-basics")
+        with FieldGuideServer(("127.0.0.1", 0), settings) as server:
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            conn = http.client.HTTPConnection("127.0.0.1", server.server_port, timeout=2)
+            try:
+                query = json.dumps({"query": "поплавочная снасть", "region": "RU-MOS"})
+                conn.request("POST", SEARCH_PATH, body=query, headers={
+                    "Content-Type": "application/json", "Authorization": "Bearer " + token(),
+                })
+                response = conn.getresponse()
+                self.assertEqual(response.status, 200)
+                data = json.loads(response.read())["result"]
+                self.assertEqual(data["pack_id"], "camp-basics-pilot")
+                item, = data["items"]
+                self.assertEqual(item["citation_id"], "camp-basics-pilot@0.1.0:content/cards.md#p3")
+                self.assertIn("mass.gov", item["body_markdown"])
+            finally:
+                conn.close()
+                server.shutdown()
+                thread.join()
 
 
 if __name__ == "__main__":
