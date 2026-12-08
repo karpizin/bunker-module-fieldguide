@@ -2,8 +2,18 @@
 set -euo pipefail
 
 image="${1:-bunker-fieldguide:smoke}"
+pack="${2:-}"
 key="$(python3 -c 'import base64; print(base64.urlsafe_b64encode(bytes(range(32))).rstrip(b"=").decode())')"
-container="$(docker run --rm -d --pull=never --network none -e BUNKER_MODULE_SIGNING_KEY="$key" "$image")"
+args=(--rm -d --pull=never --network none -e BUNKER_MODULE_SIGNING_KEY="$key")
+if [[ -n "$pack" ]]; then
+  if [[ "$pack" != /* || "$pack" == *,* || ! -d "$pack" ]]; then
+    echo "Expected an absolute pilot pack directory without commas" >&2
+    exit 1
+  fi
+  args+=(--mount "type=bind,src=$pack,dst=/run/fieldguide-pilot,readonly"
+         -e FIELDGUIDE_PILOT_REFERENCE_PACK=/run/fieldguide-pilot)
+fi
+container="$(docker run "${args[@]}" "$image")"
 trap 'docker stop "$container" >/dev/null 2>&1 || true' EXIT
 
 ready=0
@@ -42,46 +52,4 @@ languages = subprocess.check_output(["tesseract", "--list-langs"], text=True)
 assert {"eng", "rus"}.issubset(set(languages.splitlines())), languages
 PY
 
-docker exec -i "$container" python - <<'PY'
-import base64
-import hashlib
-import hmac
-import http.client
-import json
-import os
-import time
-
-
-def encoded(data):
-    return base64.urlsafe_b64encode(data).rstrip(b"=").decode()
-
-
-key = base64.urlsafe_b64decode(os.environ["BUNKER_MODULE_SIGNING_KEY"] + "==")
-header = encoded(json.dumps({"alg": "HS256", "typ": "JWT"}).encode())
-now = int(time.time())
-claims = {"iss": "bunker-core", "aud": "fieldguide", "sub": "smoke-user", "sid": "smoke-session", "scp": ["fieldguide.read"], "iat": now, "exp": now + 60, "jti": "smoke-token"}
-payload = encoded(json.dumps(claims).encode())
-unsigned = header + "." + payload
-signature = encoded(hmac.new(key, unsigned.encode(), hashlib.sha256).digest())
-token = unsigned + "." + signature
-
-
-def request(auth=None):
-    connection = http.client.HTTPConnection("127.0.0.1", 8099, timeout=2)
-    headers = {"Content-Type": "application/json"}
-    if auth:
-        headers["Authorization"] = "Bearer " + auth
-    try:
-        connection.request("POST", "/tools/capabilities", body="{}", headers=headers)
-        response = connection.getresponse()
-        return response.status, json.loads(response.read())
-    finally:
-        connection.close()
-
-
-assert request()[0] == 401
-status, body = request(token)
-assert status == 200, (status, body)
-assert body == {"ok": True, "result": {"module": "fieldguide", "status": "degraded", "features": []}}, body
-print("offline container smoke: ready, caller auth, capabilities OK")
-PY
+docker exec -i "$container" python - < "$(dirname "$0")/offline-http-smoke.py"
