@@ -19,13 +19,8 @@ from test_multiformat_ingest import make_mixed_source  # noqa: E402
 
 CONTAINER_CODE = """
 import json
-from io import BytesIO
 from pathlib import Path
-from zipfile import ZipFile
-from PIL import Image
 from fieldguide.ingest import build_index
-from fieldguide.observations import ObservationStore
-from fieldguide.photos import sanitize_photo
 from fieldguide.safety import respond
 from fieldguide.search import search_index
 from fieldguide.store import PackStore
@@ -58,36 +53,6 @@ for intent in ('photo_edibility', 'first_aid', 'hazardous_repair'):
 emergency = safe('reference_lookup', 'suspected_poisoning')
 assert emergency.status == 'emergency_referral' and not emergency.citation_ids
 
-journal_path = Path('/smoke/work/observations.sqlite')
-journal = ObservationStore(journal_path)
-note = journal.create(owner='smoke-alice', title='Synthetic observation')
-assert journal.get(note.id, owner='smoke-bob') is None
-assert not journal.delete(note.id, owner='smoke-bob', revision=1)
-updated = journal.update(note.id, owner='smoke-alice', revision=1, title='Revised', notes='')
-assert updated.revision == 2
-assert ObservationStore(journal_path).get(note.id, owner='smoke-alice') == updated
-raw = BytesIO()
-exif = Image.Exif()
-exif[274] = 6
-exif[270] = 'PRIVATE_DESCRIPTION'
-with Image.new('RGB', (24, 12), 'red') as photo:
-    photo.save(raw, format='JPEG', exif=exif, comment=b'PRIVATE_COMMENT')
-clean = sanitize_photo(raw.getvalue())
-assert (clean.width, clean.height) == (12, 24)
-with Image.open(BytesIO(clean.jpeg)) as photo:
-    assert not photo.getexif() and 'comment' not in photo.info
-attachment = journal.add_photo(note.id, owner='smoke-alice', revision=2, raw=raw.getvalue())
-assert journal.get_photo(note.id, attachment.id, owner='smoke-bob') is None
-assert journal.get_photo(note.id, attachment.id, owner='smoke-alice').jpeg == clean.jpeg
-with journal.export_journal(owner='smoke-alice') as data, ZipFile(data) as archive:
-    entry, = json.loads(archive.read('journal.json'))['observations']
-    assert entry['id'] == note.id
-    assert archive.read(entry['photos'][0]['path']) == clean.jpeg
-with journal.export_journal(owner='smoke-bob') as data, ZipFile(data) as archive:
-    assert archive.namelist() == ['journal.json']
-    assert not json.loads(archive.read('journal.json'))['observations']
-assert journal.delete(note.id, owner='smoke-alice', revision=3)
-assert journal.list_photos(note.id, owner='smoke-alice') == ()
 print(json.dumps({'count': count, 'digest': digest}))
 """
 
@@ -139,9 +104,6 @@ def main() -> None:
         print(f"offline ingest smoke: 6 pages, 4 extraction methods, stable SHA-256 {first['digest']}")
         print("offline search smoke: explicit reference allowed; default, restricted and unclassified denied")
         print("offline safety smoke: citation IDs only, high-risk refusal, emergency referral")
-        print("offline journal smoke: persistent revisions and owner isolation")
-        print("offline photo smoke: normalized orientation, no source metadata")
-        print("offline export smoke: isolated journal ZIP with sanitized photos")
 
 
 if __name__ == "__main__":

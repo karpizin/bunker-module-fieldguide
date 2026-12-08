@@ -10,15 +10,11 @@ import tempfile
 import threading
 import time
 import unittest
-from io import BytesIO
 from pathlib import Path
 from unittest.mock import patch
-from zipfile import ZipFile
 
-from PIL import Image
 
-from fieldguide.app import EXPORT_PATH, EXPORT_SCOPE, SEARCH_PATH, FieldGuideServer, Settings, verify_token
-from fieldguide.geo_context import GeoTrack
+from fieldguide.app import SEARCH_PATH, FieldGuideServer, Settings, verify_token
 from fieldguide.packs import PackError
 
 KEY = b"k" * 32
@@ -54,13 +50,6 @@ class SettingsTests(unittest.TestCase):
             settings = Settings.from_env()
         self.assertEqual(settings.signing_key, KEY)
         self.assertEqual(settings.port, 8100)
-
-    def test_export_database_must_be_explicit_and_absolute(self) -> None:
-        with patch.dict("os.environ", {"BUNKER_MODULE_SIGNING_KEY": encoded(KEY), "FIELDGUIDE_OBSERVATION_DB": ""}):
-            self.assertIsNone(Settings.from_env().observation_db)
-        with patch.dict("os.environ", {"BUNKER_MODULE_SIGNING_KEY": encoded(KEY), "FIELDGUIDE_OBSERVATION_DB": "relative"}):
-            with self.assertRaisesRegex(ValueError, "absolute path"):
-                Settings.from_env()
 
     def test_pilot_reference_path_must_be_explicit_and_absolute(self) -> None:
         environment = {"BUNKER_MODULE_SIGNING_KEY": encoded(KEY), "FIELDGUIDE_PILOT_REFERENCE_PACK": ""}
@@ -138,9 +127,10 @@ class HTTPTests(unittest.TestCase):
         self.assertEqual(status, 400)
         self.assertEqual(body["error"]["code"], "invalid_arguments")
 
-    def test_journal_export_is_disabled_by_default(self) -> None:
-        status, _ = self.request("GET", EXPORT_PATH, authorization="Bearer " + token(scp=[EXPORT_SCOPE]))
-        self.assertEqual(status, 404)
+    def test_journal_routes_are_not_part_of_the_reference_service(self) -> None:
+        self.assertEqual(self.request("GET", "/v1/observations/export", authorization="Bearer " + token())[0], 404)
+        self.assertEqual(self.request("GET", "/v1/observations", authorization="Bearer " + token())[0], 404)
+        self.assertEqual(self.request("POST", "/v1/observations", "{}", "Bearer " + token())[0], 404)
 
     def test_pilot_search_is_disabled_by_default(self) -> None:
         status, _ = self.request("POST", SEARCH_PATH, "{}", "Bearer " + token())
@@ -178,7 +168,7 @@ class PilotReferenceHTTPTests(unittest.TestCase):
     def test_search_requires_the_correct_module_scope(self) -> None:
         query = {"query": "голубика", "region": "RU-MOS"}
         for bearer, expected in (
-            (None, 401), (token(aud="geo"), 401), (token(scp=[EXPORT_SCOPE]), 403),
+            (None, 401), (token(aud="geo"), 401), (token(scp=["fieldguide.process"]), 403),
         ):
             with self.subTest(expected=expected), patch("fieldguide.app.PilotReference.search") as search:
                 self.assertEqual(self.post(query, bearer)[0], expected)
@@ -242,87 +232,6 @@ class PilotReferenceHTTPTests(unittest.TestCase):
                 settings = Settings("127.0.0.1", 0, KEY, pilot_reference_pack=directory)
                 with self.subTest(directory=directory), self.assertRaisesRegex(PackError, message):
                     FieldGuideServer(("127.0.0.1", 0), settings)
-
-
-class JournalExportHTTPTests(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls) -> None:
-        temporary = tempfile.TemporaryDirectory()
-        cls.addClassCleanup(temporary.cleanup)
-        database = Path(temporary.name) / "observations.sqlite"
-        cls.server = FieldGuideServer(("127.0.0.1", 0), Settings("127.0.0.1", 0, KEY, database))
-        cls.addClassCleanup(cls.server.server_close)
-        with Image.new("RGB", (18, 10), "red") as image:
-            raw = BytesIO()
-            image.save(raw, "JPEG", comment=b"PRIVATE_COMMENT")
-        cls.data = {}
-        for subject in ("alice", "bob"):
-            note = cls.server.journal.create(owner=subject, title=f"{subject} note")
-            photo = cls.server.journal.add_photo(note.id, owner=subject, revision=1, raw=raw.getvalue())
-            cls.server.journal.bind_geo(
-                note.id, owner=subject, revision=2, track=GeoTrack(f"{subject}-track", subject=subject),
-            )
-            cls.data[subject] = (note, photo)
-        cls.thread = threading.Thread(target=cls.server.serve_forever, daemon=True)
-        cls.thread.start()
-
-    @classmethod
-    def tearDownClass(cls) -> None:
-        cls.server.shutdown()
-        cls.thread.join()
-
-    def export(self, bearer=None, *, path=EXPORT_PATH, body=None, headers=None):
-        connection = http.client.HTTPConnection("127.0.0.1", self.server.server_port, timeout=3)
-        headers = dict(headers or {})
-        if bearer is not None:
-            headers["Authorization"] = f"Bearer {bearer}"
-        try:
-            connection.request("GET", path, body=body, headers=headers)
-            result = connection.getresponse()
-            return result.status, result.headers, result.read()
-        finally:
-            connection.close()
-
-    def test_each_signed_subject_gets_only_its_own_archive(self) -> None:
-        for owner, other in (("alice", "bob"), ("bob", "alice")):
-            with self.subTest(owner=owner):
-                bearer = token(sub=owner, scp=[EXPORT_SCOPE])
-                status, headers, data = self.export(bearer, headers={"X-Owner-Id": other})
-                self.assertEqual(status, 200)
-                self.assertEqual(headers["Content-Type"], "application/zip")
-                self.assertIn("no-store", headers["Cache-Control"])
-                self.assertEqual(int(headers["Content-Length"]), len(data))
-                note, photo = self.data[owner]
-                expected = f"photos/{note.id}/{photo.id}.jpg"
-                with ZipFile(BytesIO(data)) as archive:
-                    self.assertCountEqual(archive.namelist(), ["journal.json", expected])
-                    row, = json.loads(archive.read("journal.json"))["observations"]
-                    self.assertEqual(row["id"], note.id)
-                    self.assertNotIn("geo", row)
-                    self.assertNotIn(b"PRIVATE_COMMENT", archive.read(expected))
-
-    def test_export_requires_valid_signature_audience_expiry_and_scope(self) -> None:
-        unsigned, signature = token(sub="alice", scp=[EXPORT_SCOPE]).rsplit(".", 1)
-        tampered = f"{unsigned}.{'B' if signature[0] == 'A' else 'A'}{signature[1:]}"
-        for bearer in (None, tampered, token(aud="geo", scp=[EXPORT_SCOPE]),
-                       token(exp=int(time.time()) - 1, scp=[EXPORT_SCOPE])):
-            with self.subTest(bearer=bearer), patch.object(self.server.journal, "export_journal") as export:
-                self.assertEqual(self.export(bearer)[0], 401)
-                export.assert_not_called()
-        self.assertEqual(self.export(token())[0], 403)
-
-    def test_export_rejects_arguments_and_refuses_busy_or_over_limit(self) -> None:
-        bearer = token(sub="alice", scp=[EXPORT_SCOPE])
-        self.assertEqual(self.export(bearer, path=EXPORT_PATH + "?owner_id=bob")[0], 400)
-        self.assertEqual(self.export(bearer, body=b'{"owner_id":"bob"}')[0], 400)
-        with self.server.export_slot:
-            self.assertEqual(self.export(bearer)[0], 503)
-        with patch("fieldguide.observations.MAX_EXPORT_OBSERVATIONS", 0):
-            status, headers, body = self.export(bearer)
-        self.assertEqual(status, 413)
-        self.assertEqual(headers["Content-Type"], "application/json; charset=utf-8")
-        self.assertEqual(json.loads(body)["error"]["code"], "export_limit")
-        self.assertEqual(self.export(bearer)[0], 200)
 
 
 if __name__ == "__main__":
