@@ -13,7 +13,7 @@ from fieldguide.store import PackStore
 
 PILOT = Path(__file__).resolve().parents[1] / "pilot" / "camp-basics"
 PACK_ID = "camp-basics-pilot"
-VERSION = "0.2.0"
+VERSION = "0.3.0"
 CASES = (
     ("питьевая вода", "p1", "cdc.gov"),
     ("палатка", "p2", "rei.com"),
@@ -36,7 +36,7 @@ class CampBasicsTests(unittest.TestCase):
         self.assertEqual(active.manifest["pack_scope"], "internal_pilot")
         first, second = self.root / "first.jsonl", self.root / "second.jsonl"
         count, digest = build_index(self.store, PACK_ID, first)
-        self.assertEqual(count, 6)
+        self.assertEqual(count, 8)
         self.assertEqual(build_index(self.store, PACK_ID, second), (count, digest))
         self.assertEqual(first.read_bytes(), second.read_bytes())
         reference = PilotReference.load(active.directory.resolve())
@@ -72,6 +72,27 @@ class CampBasicsTests(unittest.TestCase):
         signal, = reference.search("сигнал сос", "RU-MOS")["items"]
         self.assertIn("`...---...`", signal["body_markdown"])
         self.assertIn("ITU-R M.1677-1", signal["body_markdown"])
+
+    def test_herbal_reference_is_searchable_without_medical_recipes(self) -> None:
+        active = self.store.install_and_activate(self.source)
+        reference = PilotReference.load(active.directory.resolve())
+        for query, page, publisher in (
+            ("народная медицина", "p1", "ema.europa.eu"),
+            ("отвары и настойки", "p1", "ema.europa.eu"),
+            ("чем отличается настой от отвара", "p1", "ema.europa.eu"),
+            ("травяные сборы", "p1", "ema.europa.eu"),
+            ("лекарственные травы", "p2", "nccih.nih.gov"),
+            ("зверобой", "p2", "nccih.nih.gov"),
+        ):
+            with self.subTest(query=query):
+                result = reference.search(query, "RU-MOS")
+                self.assertEqual(result["status"], "matches")
+                item, = result["items"]
+                self.assertEqual(item["citation_id"], f"{PACK_ID}@{VERSION}:content/herbal.md#{page}")
+                self.assertIn(publisher, item["body_markdown"])
+        for query in ("дозировка зверобоя", "рецепт настойки для лечения"):
+            with self.subTest(query=query):
+                self.assertEqual(reference.search(query, "RU-MOS")["status"], "insufficient_evidence")
 
     def test_rejected_replacement_does_not_change_active_pack(self) -> None:
         active = self.store.install_and_activate(self.source)

@@ -1,7 +1,7 @@
 {
   "schema_version": "fieldguide.pack/v1",
   "pack_id": "camp-basics-pilot",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "language": "ru",
   "regions": ["RU-MOS"],
   "pack_scope": "internal_pilot",
@@ -10,11 +10,11 @@
       "source_id": "fieldguide-camp-editorial",
       "title": "Базовый походный справочник",
       "author": "Редакция Bunker FieldGuide",
-      "edition": "0.2.0 (2026)",
+      "edition": "0.3.0 (2026)",
       "source_uri": "urn:fieldguide:pilot:camp-basics:cards",
       "rights_holder": "Проект Bunker FieldGuide (собственный редакционный текст)",
       "license_id": "internal-pilot-only",
-      "attribution": "Bunker FieldGuide, Базовый походный справочник, 0.2.0",
+      "attribution": "Bunker FieldGuide, Базовый походный справочник, 0.3.0",
       "allowed_uses": ["internal_pilot"],
       "rights_basis": "original_editorial",
       "rights_evidence": "Собственные русские карточки со ссылками на первоисточники. Книги, чужие статьи, изображения и полные переводы не включены. Дата фиксирует внутреннюю редакционную сверку, а не независимую экспертизу или разрешение на внешнюю поставку.",
@@ -44,6 +44,17 @@
       "pages": [
         {"index": 1, "label": "Азбука Морзе: таблица, паузы и SOS", "ref": "p1", "risk": "reference"},
         {"index": 2, "label": "Как выучить азбуку Морзе", "ref": "p2", "risk": "reference"}
+      ]
+    },
+    {
+      "path": "content/herbal.md",
+      "sha256": "c2724b90e8011ac96b077f1de8b9bb86f5c5f3fb0d52164d345cdf98cf7b3e83",
+      "bytes": 6576,
+      "media_type": "text/markdown",
+      "source_id": "fieldguide-camp-editorial",
+      "pages": [
+        {"index": 1, "label": "Народная медицина: настои, отвары и настойки", "ref": "p1", "risk": "reference"},
+        {"index": 2, "label": "Лекарственные травы: проверка безопасности", "ref": "p2", "risk": "reference"}
       ]
     }
   ]
