@@ -249,8 +249,17 @@ class PilotReferenceHTTPTests(unittest.TestCase):
                 data = json.loads(response.read())["result"]
                 self.assertEqual(data["pack_id"], "camp-basics-pilot")
                 item, = data["items"]
-                self.assertEqual(item["citation_id"], "camp-basics-pilot@0.1.0:content/cards.md#p3")
+                self.assertEqual(item["citation_id"], "camp-basics-pilot@0.2.0:content/cards.md#p3")
                 self.assertIn("mass.gov", item["body_markdown"])
+                morse_query = json.dumps({"query": "как выучить азбуку морзе", "region": "RU-MOS"})
+                conn.request("POST", SEARCH_PATH, body=morse_query, headers={
+                    "Content-Type": "application/json", "Authorization": "Bearer " + token(),
+                })
+                response = conn.getresponse()
+                self.assertEqual(response.status, 200)
+                morse, = json.loads(response.read())["result"]["items"]
+                self.assertEqual(morse["citation_id"], "camp-basics-pilot@0.2.0:content/morse.md#p2")
+                self.assertIn("Фарнсворта", morse["body_markdown"])
             finally:
                 conn.close()
                 server.shutdown()

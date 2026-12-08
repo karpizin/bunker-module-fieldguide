@@ -1,7 +1,7 @@
 {
   "schema_version": "fieldguide.pack/v1",
   "pack_id": "camp-basics-pilot",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "language": "ru",
   "regions": ["RU-MOS"],
   "pack_scope": "internal_pilot",
@@ -10,11 +10,11 @@
       "source_id": "fieldguide-camp-editorial",
       "title": "Базовый походный справочник",
       "author": "Редакция Bunker FieldGuide",
-      "edition": "0.1.0 (2026)",
+      "edition": "0.2.0 (2026)",
       "source_uri": "urn:fieldguide:pilot:camp-basics:cards",
       "rights_holder": "Проект Bunker FieldGuide (собственный редакционный текст)",
       "license_id": "internal-pilot-only",
-      "attribution": "Bunker FieldGuide, Базовый походный справочник, 0.1.0",
+      "attribution": "Bunker FieldGuide, Базовый походный справочник, 0.2.0",
       "allowed_uses": ["internal_pilot"],
       "rights_basis": "original_editorial",
       "rights_evidence": "Собственные русские карточки со ссылками на первоисточники. Книги, чужие статьи, изображения и полные переводы не включены. Дата фиксирует внутреннюю редакционную сверку, а не независимую экспертизу или разрешение на внешнюю поставку.",
@@ -33,6 +33,17 @@
         {"index": 2, "label": "Палатка и выбор места", "ref": "p2", "risk": "reference"},
         {"index": 3, "label": "Поплавочная снасть", "ref": "p3", "risk": "reference"},
         {"index": 4, "label": "Язычок молнии органайзера", "ref": "p4", "risk": "reference"}
+      ]
+    },
+    {
+      "path": "content/morse.md",
+      "sha256": "fddbacadf937d541f2d1349c202a23c0747bacddad371e1cb0f6144051aaaed9",
+      "bytes": 6463,
+      "media_type": "text/markdown",
+      "source_id": "fieldguide-camp-editorial",
+      "pages": [
+        {"index": 1, "label": "Азбука Морзе: таблица, паузы и SOS", "ref": "p1", "risk": "reference"},
+        {"index": 2, "label": "Как выучить азбуку Морзе", "ref": "p2", "risk": "reference"}
       ]
     }
   ]

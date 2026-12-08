@@ -23,6 +23,7 @@ PILOT_SCOPE = "internal_pilot"
 _PILOT_MANIFESTS = frozenset({
     "6c825796084ea7cf68bdf6c0fa1bd9695c19f6b8db6c1b43e2b52e5ed2561618",
     "88700d71a439c76584b6fc667c33f57bde61a9b0db771d358803a5ad100ce623",
+    "82e8a18c2dddf44773d3779af7c3ecdf7198c462fea1d1490527523e715386ae",
 })
 
 
