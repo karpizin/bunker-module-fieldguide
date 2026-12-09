@@ -19,10 +19,12 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from .inference import MODEL, SHA256, InferenceError, Ollama
+from .research import index_extracts
 
 SCHEMA = "fieldguide.library/v1"
 MAX_RESULTS = 5
 MIN_EVIDENCE_COSINE = 0.50
+MIN_REFERENCE_COSINE = 0.55
 ID = re.compile(r"[a-z0-9][a-z0-9_.-]{0,79}")
 REGION = re.compile(r"(?:GLOBAL|[A-Z]{2}(?:-[A-Z0-9]{1,8})?)")
 WORDS = re.compile(r"[^\W_]+", re.UNICODE)
@@ -30,6 +32,16 @@ STOP_WORDS = set("а без в во для до и из к как ли мне н
 QUERY_PREFIX = "Instruct: Retrieve field reference passages that directly answer the question.\nQuery: "
 INTERNAL_URI = re.compile(r"urn:fieldguide:pilot:[a-z0-9:-]+")
 LEGACY_CITATION = re.compile(r"[a-z0-9-]+@[0-9]+\.[0-9]+\.[0-9]+:content/[a-z0-9_.-]+\.md#p[1-9][0-9]*")
+# Concrete uses must be evidenced in the returned material, not just semantically near "water".
+REFERENCE_CUES = tuple(re.compile(pattern, re.IGNORECASE) for pattern in (
+    r"посуд|тарелк|разделочн\w*\s+доск|кухонн\w*\s+утвар",
+    r"унитаз|сливн\w*\s+бач|санузел|смыв\w*\s+туалет",
+    r"осушител|увлажнител|конденсат",
+    r"криптоспорид|cryptosporidium",
+    r"sawyer|намокш\w*\s+картридж",
+    r"сер[аоуюе][яйею]\s+вод|душев\w*\s+сток",
+    r"обратн\w+\s+(?:переток|поток)|backflow",
+))
 
 DDL = """
 CREATE TABLE metadata (name TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -101,7 +113,8 @@ def _source_rows(sources: list, *, internal: bool):
 
 
 def build_library(manifest: Path, manifest_sha256: str, output: Path, model: str, digest: str,
-                  dimension: int, inference: Ollama, *, allow_internal: bool = False) -> str:
+                  dimension: int, inference: Ollama, *, allow_internal: bool = False,
+                  research_dirs: tuple[Path, ...] = ()) -> str:
     """Build from an editorially admitted export. Never replace an existing generation."""
     raw = manifest.read_bytes()
     _require(hashlib.sha256(raw).hexdigest() == manifest_sha256, "corpus manifest digest mismatch")
@@ -110,6 +123,7 @@ def build_library(manifest: Path, manifest_sha256: str, output: Path, model: str
     if internal:
         _require(allow_internal, "internal corpus requires explicit opt-in")
         del document["distribution"]
+    _require(not research_dirs or internal, "research extracts require an explicitly internal corpus")
     _fields(document, "schema library_id version sources")
     _require(document["schema"] == SCHEMA and bool(ID.fullmatch(_text(document["library_id"], 80)))
              and bool(ID.fullmatch(_text(document["version"], 80))), "invalid library ID or schema")
@@ -162,6 +176,8 @@ def build_library(manifest: Path, manifest_sha256: str, output: Path, model: str
                     if len(batch) == 32:
                         flush()
             flush()
+            if research_dirs:
+                connection.executemany("INSERT INTO metadata VALUES (?, ?)", index_extracts(connection, research_dirs).items())
             inference.check_model(model, digest)
             connection.commit()
             _require(connection.execute("PRAGMA integrity_check").fetchone() == ("ok",), "invalid SQLite artifact")
@@ -209,6 +225,7 @@ class LibrarySearch:
                  and type(limit) is int and 1 <= limit <= MAX_RESULTS, "invalid search arguments")
         query = query.strip()
         words = list(dict.fromkeys(word for word in WORDS.findall(query.casefold()) if word not in STOP_WORDS))
+        cues = tuple(cue for cue in REFERENCE_CUES if cue.search(query))
         scopes = ("GLOBAL", region.split("-")[0], region)
         metadata = self.metadata
         result = {"pack_id": metadata["library_id"], "pack_version": metadata["version"], "region": region,
@@ -218,7 +235,7 @@ class LibrarySearch:
             lexical = [row[0] for row in db.execute(
                 "SELECT terms.rowid FROM terms JOIN sections s ON s.id=terms.rowid WHERE terms MATCH ? "
                 "AND s.region IN (?,?,?) ORDER BY bm25(terms, 3.0, 1.0), terms.rowid LIMIT ?",
-                (" AND ".join(f'"{word}"' for word in words), *scopes, limit),
+                (" AND ".join(f'"{word}"' for word in words), *scopes, max(20, limit * 4) if cues else limit),
             )] if words else []
 
             def item(identifier):
@@ -229,6 +246,14 @@ class LibrarySearch:
                 return dict(zip(("citation_id", "page_ref", "title", "source_title", "source_uri", "edition",
                                  "body_markdown", "answer_mode"), row))
 
+            def supports_use(identifier):
+                if not cues:
+                    return True
+                entry = item(identifier)
+                material = entry["title"] + "\n" + entry["body_markdown"]
+                return all(cue.search(material) for cue in cues)
+
+            lexical = [identifier for identifier in lexical if supports_use(identifier)]
             candidates = lexical
             semantic_scores = {}
             if words:
@@ -237,11 +262,12 @@ class LibrarySearch:
                         self.inference.check_model(metadata["model"], metadata["model_digest"])
                         vector = self.inference.embed(metadata["model"], [QUERY_PREFIX + query],
                                                       int(metadata["dimension"]))[0]
-                    neighbors = heapq.nlargest(limit, ((_dot(vector, blob), -identifier) for identifier, blob in db.execute(
+                    neighbors = heapq.nlargest(max(20, limit * 4) if cues else limit,
+                                               ((_dot(vector, blob), -identifier) for identifier, blob in db.execute(
                         "SELECT id,vector FROM sections WHERE region IN (?,?,?)", scopes,
                     )))
                     semantic_scores = {-identifier: score for score, identifier in neighbors}
-                    semantic = [-identifier for score, identifier in neighbors if score > 0]
+                    semantic = [-identifier for score, identifier in neighbors if score > 0 and supports_use(-identifier)]
                     # Keep the best lexical hit, with space reserved for semantic paraphrases.
                     candidates = list(dict.fromkeys(lexical[:1] + semantic + lexical))[:limit]
                     result["search_mode"] = "hybrid"
@@ -281,8 +307,14 @@ class LibrarySearch:
             if selected:
                 result["status"] = "matches"
                 result["items"] = [public(entry) for entry in selected[:limit]]
-            if result["answer_status"] in ("disabled", "model_unavailable"):
-                result["related_items"] = [public(entry) for identifier, entry in found.items() if identifier not in lexical]
+            related = [public(entry) for identifier, entry in found.items() if identifier not in lexical
+                       and ((entry["answer_mode"] == "reference_only"
+                             and semantic_scores.get(identifier, 0) >= MIN_REFERENCE_COSINE)
+                            or (result["answer_status"] in ("disabled", "model_unavailable")
+                                and entry["answer_mode"] == "answerable"
+                                and semantic_scores.get(identifier, 0) >= MIN_EVIDENCE_COSINE))]
+            if related:
+                result["related_items"] = related
         return result
 
 
@@ -302,10 +334,12 @@ def main() -> None:
     parser.add_argument("--dimensions", required=True, type=int)
     parser.add_argument("--ollama-url", default="http://127.0.0.1:11434")
     parser.add_argument("--allow-internal", action="store_true", help="allow an explicitly internal development corpus")
+    parser.add_argument("--research-extracts", action="append", type=Path, default=[],
+                        help="add a local JSONL extraction directory to the private research index; repeatable")
     args = parser.parse_args()
     digest = build_library(args.manifest, args.manifest_sha256, args.output, args.embedding_model,
                            args.embedding_digest, args.dimensions, Ollama(args.ollama_url),
-                           allow_internal=args.allow_internal)
+                           allow_internal=args.allow_internal, research_dirs=tuple(args.research_extracts))
     print(json.dumps({"path": str(args.output), "sha256": digest, "bytes": args.output.stat().st_size,
                       "manifest_sha256": args.manifest_sha256, "embedding_digest": args.embedding_digest}))
 
