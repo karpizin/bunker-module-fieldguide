@@ -1,7 +1,7 @@
-# Bootstrap service only. Enable after knowledge packs and E2E acceptance.
+# Development profiles opt in through a disposable copy of this manifest.
 schema_version: bunker.module/v1
 id: fieldguide
-version: 0.0.1
+version: 0.1.0
 display_name: Bunker FieldGuide
 enabled: false
 runtime:
@@ -15,6 +15,13 @@ network:
 health:
   ready: /health/ready
   timeout_ms: 2500
+data_plane:
+  protocol: bunker.module.jobs/v1
+  base_path: /tools
+  views:
+    - method: POST
+      path: /search
+      required_scopes: [fieldguide.read]
 tools:
   - name: fieldguide.capabilities
     description: Report installed FieldGuide features without exposing personal data.

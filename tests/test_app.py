@@ -61,6 +61,24 @@ class SettingsTests(unittest.TestCase):
         with patch.dict("os.environ", dict(environment, FIELDGUIDE_PILOT_REFERENCE_PACK=str(PILOT))):
             self.assertEqual(Settings.from_env().pilot_reference_pack, PILOT)
 
+    def test_library_requires_an_absolute_path_and_digest_and_excludes_pilot(self) -> None:
+        key = {"BUNKER_MODULE_SIGNING_KEY": encoded(KEY)}
+        library = {"FIELDGUIDE_LIBRARY_DB": str(ROOT / "library.sqlite3"), "FIELDGUIDE_LIBRARY_SHA256": "a" * 64}
+        for args in (
+            {"FIELDGUIDE_LIBRARY_DB": library["FIELDGUIDE_LIBRARY_DB"]},
+            {"FIELDGUIDE_LIBRARY_SHA256": library["FIELDGUIDE_LIBRARY_SHA256"]},
+            {**library, "FIELDGUIDE_LIBRARY_DB": "relative.sqlite3"},
+            {**library, "FIELDGUIDE_PILOT_REFERENCE_PACK": str(PILOT)},
+        ):
+            with self.subTest(args=args), patch.dict("os.environ", {**key, **args}, clear=True):
+                with self.assertRaisesRegex(ValueError, "absolute library DB"):
+                    Settings.from_env()
+        with patch.dict("os.environ", {**key, **library}, clear=True):
+            settings = Settings.from_env()
+        self.assertIsNone(settings.pilot_reference_pack)
+        self.assertEqual(settings.library_database, ROOT / "library.sqlite3")
+        self.assertEqual(settings.library_sha256, "a" * 64)
+
 
 class AuthTests(unittest.TestCase):
     def test_accepts_core_token(self) -> None:
@@ -183,6 +201,7 @@ class PilotReferenceHTTPTests(unittest.TestCase):
         self.assertEqual(status, 200)
         result = body["result"]
         self.assertEqual(result["status"], "matches")
+        self.assertNotIn("search_topics", result)
         self.assertEqual(result["pack_version"], "0.1.0")
         card, = result["items"]
         self.assertEqual(card["citation_id"], "moscow-oblast-pilot@0.1.0:content/field-notes.md#p1")
@@ -204,6 +223,12 @@ class PilotReferenceHTTPTests(unittest.TestCase):
                 self.assertEqual(status, 200)
                 self.assertEqual(body["result"]["status"], expected)
                 self.assertEqual(body["result"]["items"], [])
+                if expected == "insufficient_evidence":
+                    reference = self.server.reference
+                    self.assertTrue(reference.cards)
+                    self.assertEqual(body["result"]["search_topics"], [card.title for card in reference.cards])
+                else:
+                    self.assertNotIn("search_topics", body["result"])
 
     def test_invalid_or_forged_arguments_are_rejected(self) -> None:
         base = {"query": "голубика", "region": "RU-MOS"}
@@ -227,11 +252,52 @@ class PilotReferenceHTTPTests(unittest.TestCase):
             manifest = staged / "manifest.json"
             manifest.write_bytes(manifest.read_bytes() + b" ")
             for directory, message in (
-                (staged, "pinned edition"), (ROOT / "fixtures" / "synthetic-pack", "Moscow Oblast pilot"),
+                (staged, "pinned edition"), (ROOT / "fixtures" / "synthetic-pack", "pinned editorial pilot"),
             ):
                 settings = Settings("127.0.0.1", 0, KEY, pilot_reference_pack=directory)
                 with self.subTest(directory=directory), self.assertRaisesRegex(PackError, message):
                     FieldGuideServer(("127.0.0.1", 0), settings)
+
+    def test_camp_basics_serves_an_authenticated_offline_card(self) -> None:
+        settings = Settings("127.0.0.1", 0, KEY, pilot_reference_pack=ROOT / "pilot" / "camp-basics")
+        with FieldGuideServer(("127.0.0.1", 0), settings) as server:
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            conn = http.client.HTTPConnection("127.0.0.1", server.server_port, timeout=2)
+            try:
+                query = json.dumps({"query": "поплавочная снасть", "region": "RU-MOS"})
+                conn.request("POST", SEARCH_PATH, body=query, headers={
+                    "Content-Type": "application/json", "Authorization": "Bearer " + token(),
+                })
+                response = conn.getresponse()
+                self.assertEqual(response.status, 200)
+                data = json.loads(response.read())["result"]
+                self.assertEqual(data["pack_id"], "camp-basics-pilot")
+                item, = data["items"]
+                self.assertEqual(item["citation_id"], "camp-basics-pilot@0.3.0:content/cards.md#p3")
+                self.assertIn("mass.gov", item["body_markdown"])
+                morse_query = json.dumps({"query": "как выучить азбуку морзе", "region": "RU-MOS"})
+                conn.request("POST", SEARCH_PATH, body=morse_query, headers={
+                    "Content-Type": "application/json", "Authorization": "Bearer " + token(),
+                })
+                response = conn.getresponse()
+                self.assertEqual(response.status, 200)
+                morse, = json.loads(response.read())["result"]["items"]
+                self.assertEqual(morse["citation_id"], "camp-basics-pilot@0.3.0:content/morse.md#p2")
+                self.assertIn("Фарнсворта", morse["body_markdown"])
+                herbal_query = json.dumps({"query": "отвары и настойки", "region": "RU-MOS"})
+                conn.request("POST", SEARCH_PATH, body=herbal_query, headers={
+                    "Content-Type": "application/json", "Authorization": "Bearer " + token(),
+                })
+                response = conn.getresponse()
+                self.assertEqual(response.status, 200)
+                herbal, = json.loads(response.read())["result"]["items"]
+                self.assertEqual(herbal["citation_id"], "camp-basics-pilot@0.3.0:content/herbal.md#p1")
+                self.assertIn("растворителем", herbal["body_markdown"])
+            finally:
+                conn.close()
+                server.shutdown()
+                thread.join()
 
 
 if __name__ == "__main__":

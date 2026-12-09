@@ -22,6 +22,9 @@ PILOT_SCOPE = "internal_pilot"
 # Never grant pilot admission solely from self-declared manifest metadata.
 _PILOT_MANIFESTS = frozenset({
     "6c825796084ea7cf68bdf6c0fa1bd9695c19f6b8db6c1b43e2b52e5ed2561618",
+    "88700d71a439c76584b6fc667c33f57bde61a9b0db771d358803a5ad100ce623",
+    "82e8a18c2dddf44773d3779af7c3ecdf7198c462fea1d1490527523e715386ae",
+    "56dacd61b23965ca4a9afcec03d15f163b76088b4386e27f4a9c770fe835e84d",
 })
 
 

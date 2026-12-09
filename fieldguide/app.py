@@ -9,6 +9,7 @@ import hmac
 import json
 import os
 import re
+import sqlite3
 import time
 from dataclasses import dataclass
 from http import HTTPStatus
@@ -16,6 +17,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
+from .inference import Ollama
+from .library import LibrarySearch
 from .pilot_reference import MAX_RESULTS as PILOT_MAX_RESULTS, PilotReference
 
 MODULE_ID = "fieldguide"
@@ -46,6 +49,11 @@ class Settings:
     port: int
     signing_key: bytes
     pilot_reference_pack: Path | None = None
+    library_database: Path | None = None
+    library_sha256: str = ""
+    inference_url: str = "http://127.0.0.1:11434"
+    chat_model: str | None = None
+    chat_url: str | None = None
 
     @classmethod
     def from_env(cls) -> Settings:
@@ -61,8 +69,15 @@ class Settings:
         pilot_reference_pack = Path(configured_pack) if configured_pack else None
         if pilot_reference_pack is not None and not pilot_reference_pack.is_absolute():
             raise ValueError("FIELDGUIDE_PILOT_REFERENCE_PACK must be an absolute path")
+        database = os.environ.get("FIELDGUIDE_LIBRARY_DB")
+        digest = os.environ.get("FIELDGUIDE_LIBRARY_SHA256", "")
+        if bool(database) != bool(digest) or (database and (not Path(database).is_absolute() or pilot_reference_pack)):
+            raise ValueError("configure an absolute library DB and its SHA-256 instead of a pilot pack")
         return cls(host=host, port=port, signing_key=key,
-                   pilot_reference_pack=pilot_reference_pack)
+                   pilot_reference_pack=pilot_reference_pack, library_database=Path(database) if database else None,
+                   library_sha256=digest, inference_url=os.environ.get("FIELDGUIDE_OLLAMA_URL", cls.inference_url),
+                   chat_model=os.environ.get("FIELDGUIDE_CHAT_MODEL") or None,
+                   chat_url=os.environ.get("FIELDGUIDE_CHAT_URL") or None)
 
 
 def verify_token(token: str, signing_key: bytes, required_scope: str) -> dict[str, Any]:
@@ -106,7 +121,12 @@ class FieldGuideServer(ThreadingHTTPServer):
 
     def __init__(self, address: tuple[str, int], settings: Settings):
         self.settings = settings
-        self.reference = PilotReference.load(settings.pilot_reference_pack) if settings.pilot_reference_pack else None
+        self.library = settings.library_database is not None
+        if self.library:
+            self.reference = LibrarySearch.load(settings.library_database, settings.library_sha256,
+                                                Ollama(settings.inference_url, settings.chat_url), settings.chat_model)
+        else:
+            self.reference = PilotReference.load(settings.pilot_reference_pack) if settings.pilot_reference_pack else None
         super().__init__(address, FieldGuideHandler)
 
 
@@ -190,11 +210,20 @@ class FieldGuideHandler(BaseHTTPRequestHandler):
             except ValueError:
                 self._respond(HTTPStatus.BAD_REQUEST, {"ok": False, "error": {"code": "invalid_arguments", "message": "Expected query, region and optional limit (1-5)", "retryable": False}})
                 return
+            except (OSError, sqlite3.Error):
+                self._respond(HTTPStatus.SERVICE_UNAVAILABLE, {"ok": False, "error": {"code": "library_unavailable", "message": "Library generation is unavailable", "retryable": False}})
+                return
         else:
             if arguments:
                 self._respond(HTTPStatus.BAD_REQUEST, {"ok": False, "error": {"code": "invalid_arguments", "message": "Expected an empty JSON object", "retryable": False}})
                 return
-            features = ["pilot_reference_search"] if reference is not None else []
+            features = []
+            if self.server.library:
+                features = ["library_search", "hybrid_search"]
+                if self.server.settings.chat_model:
+                    features.append("grounded_answers")
+            elif reference is not None:
+                features = ["pilot_reference_search"]
             result = {"module": MODULE_ID, "status": "ready" if features else "degraded", "features": features}
         self._respond(HTTPStatus.OK, {"ok": True, "result": result})
 
