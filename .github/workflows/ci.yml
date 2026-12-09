@@ -119,3 +119,17 @@ jobs:
             exit 1
           fi
           grep -F "image archive SHA-256 mismatch" "$RUNNER_TEMP/bundle-error"
+      - name: Check clean import with a paired SQLite generation
+        env:
+          PYTHONPATH: tests
+        run: |
+          database="$RUNNER_TEMP/generation.sqlite3"
+          python3 -c 'from pathlib import Path; import sys; from test_offline_bundle import fixture_generation; fixture_generation(Path(sys.argv[1]))' "$RUNNER_TEMP"
+          library_sha256="$(sha256sum "$database" | cut -d' ' -f1)"
+          image="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["image_id"])' "$RUNNER_TEMP/fieldguide-bundle/manifest.json")"
+          bundle="$RUNNER_TEMP/fieldguide-library-bundle"
+          python3 scripts/offline-bundle.py export "$image" "$bundle" --library "$database" --library-sha256 "$library_sha256"
+          manifest_sha256="$(sha256sum "$bundle/manifest.json" | cut -d' ' -f1)"
+          docker image rm "$image"
+          python3 scripts/offline-bundle.py verify "$bundle" --library-sha256 "$library_sha256" \
+            --bundle-manifest-sha256 "$manifest_sha256" --require-absent

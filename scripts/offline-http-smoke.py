@@ -47,7 +47,17 @@ status, body = request(bearer)
 assert status == 200, (status, body)
 assert request(bearer, "/v1/observations")[0] == 404
 pack = os.environ.get("FIELDGUIDE_PILOT_REFERENCE_PACK")
-if not pack:
+library = os.environ.get("FIELDGUIDE_LIBRARY_DB")
+if library:
+    assert body["result"]["features"] == ["library_search", "hybrid_search"], body
+    probe = {"query": "контрольнаяполеваяпроверка00", "region": "GLOBAL"}
+    assert request(None, "/tools/search", probe)[0] == 401
+    assert request(token("smoke-user-b", "fieldguide.edit"), "/tools/search", probe)[0] == 403
+    code, response = request(bearer, "/tools/search", probe)
+    assert code == 200 and response["ok"] is True, response
+    assert response["result"]["search_mode"] == "lexical_fallback" and "answer" not in response["result"], response
+    print("offline library smoke: pinned generation, authenticated search, fallback without models")
+elif not pack:
     assert body == {"ok": True, "result": {"module": "fieldguide", "status": "degraded", "features": []}}, body
     assert request(bearer, "/tools/search", {"query": "палатка", "region": "RU-MOS"})[0] == 404
     print("offline container smoke: ready, caller auth, capabilities OK; pilot disabled")
