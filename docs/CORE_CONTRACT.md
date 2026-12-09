@@ -4,6 +4,7 @@
 существует, но [manifest](../module.yaml) остаётся отключённым. Локальные
 маршруты справочника не зарегистрированы в Core. Для текстового
 пилота будет отдельный профиль; общий выпуск до полной приёмки закрыт.
+Для реализованных прямых HTTP-маршрутов см. [справочник API](API.md).
 
 ## Что подтвердил текущий Core
 
@@ -13,7 +14,7 @@
 | Agent tools | Core требует authenticated caller и `required_scopes` до вызова; даже read-only tool получает короткоживущий module-specific JWT | Все read tools требуют `fieldguide.read`. Module проверяет HS256, `iss`, `aud=fieldguide`, `exp`, `sid`, `scp`; `sub` - единственный owner ID |
 | Tool payload | `POST` получает только schema-validated JSON arguments; результат - `{"ok":true,"result":...}` или стандартная ошибка, максимум 64 KiB | Не принимать `user_id`/`owner_id` из arguments; не возвращать большие фото или страницы через tool |
 | Assets/jobs | `bunker.module.jobs/v1` включается только manifest `data_plane`, имеет фиксированные `/assets`, `/jobs`, SSE/Range и owner-bound JWT | Фото и долгое VLM-определение проходят через assets/jobs с `Idempotency-Key`, не через синхронный tool |
-| UI views/commands | Дополнительные маршруты требуют точного объявления в `data_plane.views`/`commands`; views только `.read` scopes | Наблюдения читать через views, менять через commands; ACL повторять внутри модуля |
+| UI views/commands | Дополнительные маршруты требуют точного объявления в `data_plane.views`/`commands`; views только `.read` scopes | Прямой поиск пока не зарегистрирован. Маршруты личного дневника относятся к Field Journal, а не к этому манифесту. |
 | Backup/restore | `bunker.module.operations/v1` объявляется отдельно; backup/restore вызываются админом через Core и обрабатываются модулем | Не объявлять до реализации FG-16; stateful выпуск должен иметь оба метода, проверку snapshot и атомарный restore |
 
 Источники контракта в репозитории `bunker-ai`:
