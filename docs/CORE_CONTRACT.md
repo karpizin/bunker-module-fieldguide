@@ -1,9 +1,9 @@
 # FieldGuide / Bunker Core: контракт подключения
 
-**Срез:** 25 ноября 2026 года, Core `0.4.11`. Минимальный endpoint
-существует, но [manifest](../module.yaml) остаётся отключённым. Локальные
-маршруты справочника не зарегистрированы в Core. Для текстового
-пилота будет отдельный профиль; общий выпуск до полной приёмки закрыт.
+**Срез для отдельной ветки `codex/fieldguide-dev-integration`:** манифест
+включает только текстовый пилот. В стандартной поставке модуль остаётся
+выключенным. Локальный профиль из одноимённой ветки Ops подключает поиск
+к Core и Console. Общий выпуск до полной приёмки закрыт.
 Для реализованных прямых HTTP-маршрутов см. [справочник API](API.md).
 
 ## Что подтвердил текущий Core
@@ -14,7 +14,7 @@
 | Agent tools | Core требует authenticated caller и `required_scopes` до вызова; даже read-only tool получает короткоживущий module-specific JWT | Все read tools требуют `fieldguide.read`. Module проверяет HS256, `iss`, `aud=fieldguide`, `exp`, `sid`, `scp`; `sub` - единственный owner ID |
 | Tool payload | `POST` получает только schema-validated JSON arguments; результат - `{"ok":true,"result":...}` или стандартная ошибка, максимум 64 KiB | Не принимать `user_id`/`owner_id` из arguments; не возвращать большие фото или страницы через tool |
 | Assets/jobs | `bunker.module.jobs/v1` включается только manifest `data_plane`, имеет фиксированные `/assets`, `/jobs`, SSE/Range и owner-bound JWT | Фото и долгое VLM-определение проходят через assets/jobs с `Idempotency-Key`, не через синхронный tool |
-| UI views/commands | Дополнительные маршруты требуют точного объявления в `data_plane.views`/`commands`; views только `.read` scopes | Прямой поиск пока не зарегистрирован. Маршруты личного дневника относятся к Field Journal, а не к этому манифесту. |
+| UI views/commands | Дополнительные маршруты требуют точного объявления в `data_plane.views`/`commands`; views только `.read` scopes | В профиле пилота `POST /v1/modules/fieldguide/search` требует `fieldguide.read`. Маршруты полевого дневника относятся к Field Journal. |
 | Backup/restore | `bunker.module.operations/v1` объявляется отдельно; backup/restore вызываются админом через Core и обрабатываются модулем | Не объявлять до реализации FG-16; stateful выпуск должен иметь оба метода, проверку snapshot и атомарный restore |
 
 Источники контракта в репозитории `bunker-ai`:
@@ -37,7 +37,7 @@ Core, без скрытого изменения его в этом репози
    `fieldguide.capabilities`; auth, readiness и офлайн-старт проверяются
    тестами. Пока нет persistent data, `operations` не объявлены.
 2. **FG-08e / FG-17a:** локальный текстовый поиск использует контракт ниже.
-   Регистрацию в Core выполнить в отдельном профиле текстового пилота.
+   В отдельном профиле поиск зарегистрирован как read-only view Core.
    `fieldguide.find_procedure` останется отдельным инструментом после
    независимой проверки карточек и подтверждения предпосылок.
 3. **Задачи с фото:** идентификация при отдельном допуске может использовать

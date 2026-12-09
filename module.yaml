@@ -1,9 +1,9 @@
-# Bootstrap service only. Enable after knowledge packs and E2E acceptance.
+# Enabled only on the dedicated FieldGuide development branch, not in release profiles.
 schema_version: bunker.module/v1
 id: fieldguide
 version: 0.0.1
 display_name: Bunker FieldGuide
-enabled: false
+enabled: true
 runtime:
   kind: external-http
   adapter: http-json-v1
@@ -15,6 +15,13 @@ network:
 health:
   ready: /health/ready
   timeout_ms: 2500
+data_plane:
+  protocol: bunker.module.jobs/v1
+  base_path: /tools
+  views:
+    - method: POST
+      path: /search
+      required_scopes: [fieldguide.read]
 tools:
   - name: fieldguide.capabilities
     description: Report installed FieldGuide features without exposing personal data.
