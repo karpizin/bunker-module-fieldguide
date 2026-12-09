@@ -5,7 +5,17 @@ image="${1:-bunker-fieldguide:smoke}"
 pack="${2:-}"
 key="$(python3 -c 'import base64; print(base64.urlsafe_b64encode(bytes(range(32))).rstrip(b"=").decode())')"
 args=(--rm -d --pull=never --network none -e BUNKER_MODULE_SIGNING_KEY="$key")
-if [[ -n "$pack" ]]; then
+if [[ "$pack" == "--library" ]]; then
+  database="${3:-}"
+  digest="${4:-}"
+  if [[ $# -ne 4 || "$database" != /* || "$database" == *,* || ! -f "$database" || ! "$digest" =~ ^[0-9a-f]{64}$ ]]; then
+    echo "Expected an absolute library file and a SHA-256" >&2
+    exit 1
+  fi
+  args+=(--mount "type=bind,src=$database,dst=/run/fieldguide-library.sqlite3,readonly"
+         -e FIELDGUIDE_LIBRARY_DB=/run/fieldguide-library.sqlite3 -e FIELDGUIDE_LIBRARY_SHA256="$digest"
+         -e FIELDGUIDE_OLLAMA_URL=http://127.0.0.1:1)
+elif [[ -n "$pack" ]]; then
   if [[ "$pack" != /* || "$pack" == *,* || ! -d "$pack" ]]; then
     echo "Expected an absolute pilot pack directory without commas" >&2
     exit 1

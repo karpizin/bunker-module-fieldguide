@@ -11,12 +11,26 @@ from runpy import run_path
 from unittest.mock import patch
 
 from fieldguide.app import FieldGuideServer, Settings
+from fieldguide.library import build_library, file_sha256
+from fieldguide.pilot_library import pilot_manifest
+from test_library import FIXTURE, MODEL_DIGEST, TestInference
 
 ROOT = Path(__file__).resolve().parents[1]
 BUNDLE = run_path(str(ROOT / "scripts/offline-bundle.py"))
 PACK = Path(os.environ.get("FIELDGUIDE_TEST_CAMP_PACK", str(ROOT / "pilot/camp-basics"))).absolute()
 IMAGE_ID = "sha256:" + "a" * 64
 IMAGE_INFO = {"Id": IMAGE_ID, "Os": "linux", "Architecture": "arm64"}
+
+
+def fixture_generation(root, *, internal=False):
+    database = root / "generation.sqlite3"
+    source = FIXTURE
+    if internal:
+        source = root / "internal.json"
+        source.write_text(json.dumps(pilot_manifest(ROOT / "pilot")), encoding="utf-8")
+    digest = build_library(source, file_sha256(source), database, "embed:test", MODEL_DIGEST, 2,
+                           TestInference(), allow_internal=internal)
+    return database, digest
 
 
 class OfflineBundleTests(unittest.TestCase):
@@ -104,17 +118,66 @@ class OfflineBundleTests(unittest.TestCase):
             BUNDLE["verify"](self.path, require_absent=True, internal_pilot=True)
         self.command.assert_not_called()
 
+    def test_paired_library_requires_external_pin_and_mounts_exact_bytes(self):
+        database, digest = fixture_generation(self.root)
+        BUNDLE["export"]("image", self.path, library=database, library_sha256=digest)
+        packaged = self.path / BUNDLE["LIBRARY_FILE"]
+        self.assertEqual(file_sha256(packaged), digest)
+        with self.assertRaisesRegex(ValueError, "--library-sha256"):
+            BUNDLE["verify"](self.path, require_absent=True)
+        with self.assertRaisesRegex(ValueError, "--bundle-manifest-sha256"):
+            BUNDLE["verify"](self.path, require_absent=True, library_sha256=digest)
+        BUNDLE["verify"](self.path, require_absent=True, library_sha256=digest,
+                         bundle_manifest_sha256=file_sha256(self.path / "manifest.json"))
+        self.assertEqual(self.command.call_args.args[0], [
+            "bash", str(BUNDLE["SMOKE"]), IMAGE_ID, "--library", str(packaged), digest,
+        ])
+
+    def test_internal_library_is_not_a_release_bundle_even_with_exact_hash(self):
+        database, digest = fixture_generation(self.root, internal=True)
+        with self.assertRaisesRegex(ValueError, "requires explicit opt-in"):
+            BUNDLE["export"]("image", self.path, library=database, library_sha256=digest)
+        self.command.assert_not_called()
+        self.assertFalse(self.path.exists())
+
+    def test_changed_library_or_manifest_is_rejected_before_docker_load(self):
+        database, digest = fixture_generation(self.root)
+        BUNDLE["export"]("image", self.path, library=database, library_sha256=digest)
+        self.command.reset_mock()
+        manifest_path = self.path / "manifest.json"
+        trusted_manifest_sha256 = file_sha256(manifest_path)
+        doc = json.loads(manifest_path.read_text())
+        doc["library"]["version"] = "other"
+        manifest_path.write_text(json.dumps(doc))
+        with self.assertRaisesRegex(ValueError, "bundle manifest SHA-256 mismatch"):
+            BUNDLE["verify"](self.path, require_absent=True, library_sha256=digest,
+                             bundle_manifest_sha256=trusted_manifest_sha256)
+        with self.assertRaisesRegex(ValueError, "generation pin mismatch"):
+            BUNDLE["verify"](self.path, require_absent=True, library_sha256=digest,
+                             bundle_manifest_sha256=file_sha256(manifest_path))
+        database_copy = self.path / BUNDLE["LIBRARY_FILE"]
+        database_copy.write_bytes(database_copy.read_bytes() + b"!")
+        with self.assertRaisesRegex(ValueError, "artifact digest mismatch"):
+            BUNDLE["verify"](self.path, require_absent=True, library_sha256=digest,
+                             bundle_manifest_sha256=file_sha256(manifest_path))
+        self.command.assert_not_called()
+        self.check_output.assert_not_called()
+
 
 class OfflineHTTPProbeTests(unittest.TestCase):
-    def probe(self, pack):
+    def probe(self, pack, library=None):
         key = bytes(range(32))
-        with FieldGuideServer(("127.0.0.1", 0), Settings("127.0.0.1", 0, key, pack)) as server:
+        path, digest = library if library else (None, "")
+        settings = Settings("127.0.0.1", 0, key, pack, library_database=path, library_sha256=digest,
+                            inference_url="http://127.0.0.1:1")
+        with FieldGuideServer(("127.0.0.1", 0), settings) as server:
             thread = threading.Thread(target=server.serve_forever, daemon=True)
             thread.start()
             try:
                 env = dict(os.environ,
                            BUNKER_MODULE_SIGNING_KEY=base64.urlsafe_b64encode(key).rstrip(b"=").decode(),
                            FIELDGUIDE_PILOT_REFERENCE_PACK=str(pack) if pack is not None else "",
+                           FIELDGUIDE_LIBRARY_DB=str(path) if path else "",
                            FIELDGUIDE_SMOKE_PORT=str(server.server_port))
                 process = subprocess.run(
                     [sys.executable, "-B", "-"], input=(ROOT / "scripts/offline-http-smoke.py").read_text(),
@@ -132,3 +195,8 @@ class OfflineHTTPProbeTests(unittest.TestCase):
     def test_paired_probe_checks_eight_citations_and_two_users(self):
         output = self.probe(PACK)
         self.assertIn("camp-basics-pilot@0.3.0, 8 citations, two signed users", output)
+
+    def test_library_probe_checks_authenticated_offline_fallback(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        output = self.probe(None, fixture_generation(root))
+        self.assertIn("pinned generation, authenticated search, fallback without models", output)
