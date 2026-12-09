@@ -83,6 +83,20 @@ class LibraryTest(unittest.TestCase):
         self.assertEqual(result["items"], [])
         self.assertEqual(result["related_items"][0]["citation_id"], "fieldguide-smoke:morse#sos")
 
+    def test_weak_neighbor_can_be_retrieved_but_not_used_to_generate_an_answer(self):
+        doc = json.loads(self.manifest.read_bytes())
+        doc["sources"][0]["sections"][1]["answer_mode"] = "reference_only"
+        self.manifest.write_text(json.dumps(doc), encoding="utf-8")
+        self.build()
+        with patch.object(self.model, "embed", return_value=[normalize([0.2, 1], 2)]):
+            candidates = []
+            result = self.load().search("несвязаннаяформулировка", "RU", candidate_trace=candidates)
+            self.assertIn("fieldguide-smoke:morse#sos", candidates)
+            self.assertNotIn("answer", result)
+            self.assertFalse(hasattr(self.model, "passages"))
+            grounded = self.load().search("сигнал SOS", "RU")
+        self.assertEqual(grounded["answer_status"], "grounded")
+
     def test_region_and_reference_only_gate(self):
         doc = json.loads(self.manifest.read_bytes())
         morse, timing = doc["sources"][0]["sections"]

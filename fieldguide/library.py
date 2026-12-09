@@ -22,11 +22,14 @@ from .inference import MODEL, SHA256, InferenceError, Ollama
 
 SCHEMA = "fieldguide.library/v1"
 MAX_RESULTS = 5
+MIN_EVIDENCE_COSINE = 0.50
 ID = re.compile(r"[a-z0-9][a-z0-9_.-]{0,79}")
 REGION = re.compile(r"(?:GLOBAL|[A-Z]{2}(?:-[A-Z0-9]{1,8})?)")
 WORDS = re.compile(r"[^\W_]+", re.UNICODE)
 STOP_WORDS = set("а без в во для до и из к как ли мне на над о об от по под при с со у что это я a an do for how i in is of on the to what with".split())
 QUERY_PREFIX = "Instruct: Retrieve field reference passages that directly answer the question.\nQuery: "
+INTERNAL_URI = re.compile(r"urn:fieldguide:pilot:[a-z0-9:-]+")
+LEGACY_CITATION = re.compile(r"[a-z0-9-]+@[0-9]+\.[0-9]+\.[0-9]+:content/[a-z0-9_.-]+\.md#p[1-9][0-9]*")
 
 DDL = """
 CREATE TABLE metadata (name TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -81,14 +84,16 @@ def _dot(query: array, blob: bytes) -> float:
     return sum(map(mul, query, vector))
 
 
-def _source_rows(sources: list):
+def _source_rows(sources: list, *, internal: bool):
     for source in sources:
         _fields(source, "id title uri edition rights sections")
         uri = urlsplit(_text(source["uri"], 1500))
-        _require(uri.scheme == "https" and bool(uri.hostname) and uri.username is None and uri.password is None,
+        web_reference = uri.scheme == "https" and bool(uri.hostname) and uri.username is None and uri.password is None
+        _require(web_reference or (internal and bool(INTERNAL_URI.fullmatch(source["uri"]))),
                  "source must have a public HTTPS reference")
         _require(bool(ID.fullmatch(_text(source["id"], 80))), "invalid source ID")
-        _require(source["rights"] in ("original", "open_license", "public_domain", "permission"),
+        _require(source["rights"] in ("original", "open_license", "public_domain", "permission")
+                 or (internal and source["rights"] == "internal_only"),
                  "source is not approved for redistribution")
         _require(isinstance(source["sections"], list) and bool(source["sections"]), "source has no sections")
         yield (source["id"], _text(source["title"], 200), source["uri"], _text(source["edition"], 160),
@@ -96,11 +101,15 @@ def _source_rows(sources: list):
 
 
 def build_library(manifest: Path, manifest_sha256: str, output: Path, model: str, digest: str,
-                  dimension: int, inference: Ollama) -> str:
+                  dimension: int, inference: Ollama, *, allow_internal: bool = False) -> str:
     """Build from an editorially admitted export. Never replace an existing generation."""
     raw = manifest.read_bytes()
     _require(hashlib.sha256(raw).hexdigest() == manifest_sha256, "corpus manifest digest mismatch")
     document = json.loads(raw)
+    internal = isinstance(document, dict) and document.get("distribution") == "internal"
+    if internal:
+        _require(allow_internal, "internal corpus requires explicit opt-in")
+        del document["distribution"]
     _fields(document, "schema library_id version sources")
     _require(document["schema"] == SCHEMA and bool(ID.fullmatch(_text(document["library_id"], 80)))
              and bool(ID.fullmatch(_text(document["version"], 80))), "invalid library ID or schema")
@@ -119,7 +128,7 @@ def build_library(manifest: Path, manifest_sha256: str, output: Path, model: str
             connection.executemany("INSERT INTO metadata VALUES (?, ?)", {
                 "schema": SCHEMA, "library_id": document["library_id"], "version": document["version"],
                 "manifest_sha256": manifest_sha256, "model": model, "model_digest": digest,
-                "dimension": str(dimension),
+                "dimension": str(dimension), "distribution": "internal" if internal else "release",
             }.items())
             batch = []
 
@@ -134,14 +143,20 @@ def build_library(manifest: Path, manifest_sha256: str, output: Path, model: str
                                        (cursor.lastrowid, row[4], row[5]))
                 batch.clear()
 
-            for source, sections in _source_rows(document["sources"]):
+            for source, sections in _source_rows(document["sources"], internal=internal):
                 connection.execute("INSERT INTO sources VALUES (?, ?, ?, ?, ?)", source)
                 for section in sections:
-                    _fields(section, "id page_ref region title text answer_mode")
+                    legacy = isinstance(section, dict) and "legacy_citation_id" in section
+                    fields = "id page_ref region title text answer_mode"
+                    _fields(section, fields + (" legacy_citation_id" if internal and legacy else ""))
                     _require(bool(ID.fullmatch(_text(section["id"], 80)))
                              and bool(REGION.fullmatch(_text(section["region"], 12)))
                              and section["answer_mode"] in ("answerable", "reference_only"), "invalid section metadata")
-                    batch.append((f"{document['library_id']}:{source[0]}#{section['id']}", source[0],
+                    citation = f"{document['library_id']}:{source[0]}#{section['id']}"
+                    if legacy:
+                        citation = _text(section["legacy_citation_id"], 240)
+                        _require(bool(LEGACY_CITATION.fullmatch(citation)), "invalid legacy citation ID")
+                    batch.append((citation, source[0],
                                   _text(section["page_ref"], 200), section["region"], _text(section["title"], 200),
                                   _text(section["text"], 2400), section["answer_mode"]))
                     if len(batch) == 32:
@@ -166,7 +181,8 @@ class LibrarySearch:
     identity: tuple[int, ...]
 
     @classmethod
-    def load(cls, database: Path, digest: str, inference: Ollama, chat_model: str | None) -> LibrarySearch:
+    def load(cls, database: Path, digest: str, inference: Ollama, chat_model: str | None,
+             *, allow_internal: bool = False) -> LibrarySearch:
         database = database.resolve()
         identity = _file_identity(database)
         _require(bool(SHA256.fullmatch(digest)) and file_sha256(database) == digest
@@ -176,6 +192,9 @@ class LibrarySearch:
         with library._connect() as connection:
             library.metadata.update(connection.execute("SELECT name, value FROM metadata"))
         _require(library.metadata.get("schema") == SCHEMA, "unsupported library schema")
+        distribution = library.metadata.get("distribution", "release")
+        _require(distribution == "release" or (allow_internal and distribution == "internal"),
+                 "internal corpus requires explicit opt-in")
         return library
 
     def _connect(self):
@@ -183,7 +202,8 @@ class LibrarySearch:
             raise OSError("library generation changed after startup")
         return closing(sqlite3.connect(self.database.as_uri() + "?mode=ro&immutable=1", uri=True))
 
-    def search(self, query: str, region: str, limit: int = MAX_RESULTS) -> dict:
+    def search(self, query: str, region: str, limit: int = MAX_RESULTS,
+               *, candidate_trace: list[str] | None = None) -> dict:
         _require(isinstance(query, str) and 1 <= len(query.strip()) <= 256 and bool(WORDS.search(query))
                  and isinstance(region, str) and bool(REGION.fullmatch(region))
                  and type(limit) is int and 1 <= limit <= MAX_RESULTS, "invalid search arguments")
@@ -210,6 +230,7 @@ class LibrarySearch:
                                  "body_markdown", "answer_mode"), row))
 
             candidates = lexical
+            semantic_scores = {}
             if words:
                 try:
                     with self.inference.slot():
@@ -219,6 +240,7 @@ class LibrarySearch:
                     neighbors = heapq.nlargest(limit, ((_dot(vector, blob), -identifier) for identifier, blob in db.execute(
                         "SELECT id,vector FROM sections WHERE region IN (?,?,?)", scopes,
                     )))
+                    semantic_scores = {-identifier: score for score, identifier in neighbors}
                     semantic = [-identifier for score, identifier in neighbors if score > 0]
                     # Keep the best lexical hit, with space reserved for semantic paraphrases.
                     candidates = list(dict.fromkeys(lexical[:1] + semantic + lexical))[:limit]
@@ -227,8 +249,11 @@ class LibrarySearch:
                     result["search_mode"] = "lexical_fallback"
 
             found = {identifier: item(identifier) for identifier in candidates}
+            if candidate_trace is not None:
+                candidate_trace[:] = [entry["citation_id"] for entry in found.values()]
             evidence = [{"citation_id": entry["citation_id"], "text": paragraph.strip()}
-                        for entry in found.values() if entry["answer_mode"] == "answerable"
+                        for identifier, entry in found.items() if entry["answer_mode"] == "answerable"
+                        and (identifier in lexical or semantic_scores.get(identifier, 0) >= MIN_EVIDENCE_COSINE)
                         for paragraph in re.split(r"\n\s*\n", entry["body_markdown"]) if paragraph.strip()]
             if self.chat_model:
                 result["answer_status"] = "insufficient_evidence"
@@ -276,9 +301,11 @@ def main() -> None:
     parser.add_argument("--embedding-digest", required=True)
     parser.add_argument("--dimensions", required=True, type=int)
     parser.add_argument("--ollama-url", default="http://127.0.0.1:11434")
+    parser.add_argument("--allow-internal", action="store_true", help="allow an explicitly internal development corpus")
     args = parser.parse_args()
     digest = build_library(args.manifest, args.manifest_sha256, args.output, args.embedding_model,
-                           args.embedding_digest, args.dimensions, Ollama(args.ollama_url))
+                           args.embedding_digest, args.dimensions, Ollama(args.ollama_url),
+                           allow_internal=args.allow_internal)
     print(json.dumps({"path": str(args.output), "sha256": digest, "bytes": args.output.stat().st_size,
                       "manifest_sha256": args.manifest_sha256, "embedding_digest": args.embedding_digest}))
 
