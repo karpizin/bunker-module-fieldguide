@@ -83,6 +83,23 @@ class LibraryTest(unittest.TestCase):
         self.assertEqual(result["items"], [])
         self.assertEqual(result["related_items"][0]["citation_id"], "fieldguide-smoke:morse#sos")
 
+    def test_relevant_reference_is_visible_without_chat_answer_but_weak_neighbor_is_not(self):
+        doc = json.loads(self.manifest.read_bytes())
+        for source in doc["sources"]:
+            for section in source["sections"]:
+                section["answer_mode"] = "reference_only"
+        self.manifest.write_text(json.dumps(doc), encoding="utf-8")
+        self.build()
+        guide = self.load()
+        result = guide.search("просьба о спасении", "RU")
+        self.assertEqual(result["answer_status"], "insufficient_evidence")
+        self.assertNotIn("answer", result)
+        self.assertEqual([item["citation_id"] for item in result["related_items"]], ["fieldguide-smoke:morse#sos"])
+        with patch.object(self.model, "embed", return_value=[normalize([0.2, -1], 2)]):
+            weak = guide.search("явнонеподходящийзапрос", "RU")
+        self.assertFalse(weak.get("related_items"))
+        self.assertFalse(hasattr(self.model, "passages"))
+
     def test_weak_neighbor_can_be_retrieved_but_not_used_to_generate_an_answer(self):
         doc = json.loads(self.manifest.read_bytes())
         doc["sources"][0]["sections"][1]["answer_mode"] = "reference_only"
@@ -97,6 +114,27 @@ class LibraryTest(unittest.TestCase):
             grounded = self.load().search("сигнал SOS", "RU")
         self.assertEqual(grounded["answer_status"], "grounded")
 
+    def test_concrete_water_use_requires_actual_evidence_even_without_chat(self):
+        doc = json.loads(self.manifest.read_bytes())
+        source = doc["sources"][0]
+        template = source["sections"][0]
+        matches = (("dishes", "Мытьё посуды и разделочных досок"),
+                   ("toilet", "Вода для сливного бачка унитаза"),
+                   ("condensate", "Конденсат из осушителя"))
+        source["sections"] = [dict(template, id=identifier, title=title, text=title,
+                                   answer_mode="reference_only")
+                              for identifier, title in (("brook", "Запас воды из ручья"), *matches)]
+        self.manifest.write_text(json.dumps(doc), encoding="utf-8")
+        self.build()
+        for chat in (None, "chat:test"):
+            for query, topic in (("Вода из ручья для посуды?", "dishes"),
+                                 ("Годится ли вода из ручья в унитаз?", "toilet"),
+                                 ("Можно ли пить воду из осушителя?", "condensate")):
+                result = self.load(chat).search(query, "RU")
+                entries = result["items"] + result.get("related_items", [])
+                self.assertEqual([item["citation_id"].rsplit("#", 1)[-1] for item in entries], [topic])
+                self.assertNotIn("answer", result)
+
     def test_region_and_reference_only_gate(self):
         doc = json.loads(self.manifest.read_bytes())
         morse, timing = doc["sources"][0]["sections"]
@@ -108,6 +146,12 @@ class LibraryTest(unittest.TestCase):
         self.assertEqual(len(result["items"]), 1)
         self.assertNotIn("answer", result)
         self.assertFalse(hasattr(self.model, "passages"))
+
+    def test_release_build_rejects_private_research_extracts(self):
+        with self.assertRaisesRegex(ValueError, "explicitly internal corpus"):
+            build_library(self.manifest, file_sha256(self.manifest), self.database, "embed:test",
+                          MODEL_DIGEST, 2, self.model, research_dirs=(self.database.parent,))
+        self.assertFalse(self.database.exists())
 
     def test_output_and_input_pins_and_existing_generation(self):
         with self.assertRaisesRegex(ValueError, "manifest digest mismatch"):

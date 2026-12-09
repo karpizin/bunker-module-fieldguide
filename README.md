@@ -55,6 +55,7 @@ FieldGuide — **офлайн-библиотека справочных мате
   [контракт Core](docs/CORE_CONTRACT.md) и
   [формат пакета знаний](docs/KNOWLEDGE_PACK_FORMAT.md).
 - [Безопасность и оценка](docs/SAFETY_AND_EVALUATION.md),
+  [1000 вопросов для функционального теста](docs/FIELD_FUNCTIONAL_TEST.md),
   [проверка визуального направления](docs/VISUAL_BENCHMARK.md) и
   [локальный запуск визуального теста](docs/VISUAL_SMOKE.md).
 - [Реестр источников](docs/SOURCE_REGISTER.md),
