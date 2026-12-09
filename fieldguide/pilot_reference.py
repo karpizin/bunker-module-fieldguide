@@ -14,6 +14,7 @@ from .store import ActivePack
 MAX_QUERY_CHARS = 256
 MAX_RESULTS = 5
 MAX_CARD_BYTES = 4096
+MAX_SEARCH_TOPICS = 24
 PILOT_PACK_IDS = frozenset(("moscow-oblast-pilot", "camp-basics-pilot"))
 _WORD = re.compile(r"[^\W_]+")
 _QUERY_FILLER = frozenset(("что", "такое", "где", "есть", "ли", "найти", "расскажи", "про", "об", "или"))
@@ -86,7 +87,12 @@ class PilotReference:
             ]
             items = [asdict(row[2]) for row in sorted(candidates)[:limit]]
             status = "matches" if items else "insufficient_evidence"
-        return {
+        result = {
             "status": status, "region": region,
             "pack_id": self.pack_id, "pack_version": self.pack_version, "items": items,
         }
+        if status == "insufficient_evidence" and len(self.cards) <= MAX_SEARCH_TOPICS:
+            result["search_topics"] = list(dict.fromkeys(
+                card.title for card in self.cards if 2 <= len(card.title) <= MAX_QUERY_CHARS
+            ))
+        return result

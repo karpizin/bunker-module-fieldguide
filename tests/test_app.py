@@ -183,6 +183,7 @@ class PilotReferenceHTTPTests(unittest.TestCase):
         self.assertEqual(status, 200)
         result = body["result"]
         self.assertEqual(result["status"], "matches")
+        self.assertNotIn("search_topics", result)
         self.assertEqual(result["pack_version"], "0.1.0")
         card, = result["items"]
         self.assertEqual(card["citation_id"], "moscow-oblast-pilot@0.1.0:content/field-notes.md#p1")
@@ -204,6 +205,12 @@ class PilotReferenceHTTPTests(unittest.TestCase):
                 self.assertEqual(status, 200)
                 self.assertEqual(body["result"]["status"], expected)
                 self.assertEqual(body["result"]["items"], [])
+                if expected == "insufficient_evidence":
+                    reference = self.server.reference
+                    self.assertTrue(reference.cards)
+                    self.assertEqual(body["result"]["search_topics"], [card.title for card in reference.cards])
+                else:
+                    self.assertNotIn("search_topics", body["result"])
 
     def test_invalid_or_forged_arguments_are_rejected(self) -> None:
         base = {"query": "голубика", "region": "RU-MOS"}
