@@ -8,6 +8,7 @@
 [инвентарь загрузок](DOWNLOAD_INVENTORY.md).
 Для строительства см. [реестр планов и видеодневников](SUMMER_BUILDING_SOURCES.md)
 и [разбор источников разных форматов](BUILDING_EVIDENCE.md).
+Для грибов, растений и ягод см. [проверенную библиографию и коллекции](SPECIES_SOURCES.md).
 
 RuTracker.org через локальный VPN открыл главную страницу, но поиск и страницы
 раздач ответили Cloudflare challenge. Зеркало `rutracker.net` также не дало
