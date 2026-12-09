@@ -127,6 +127,32 @@ class PackStoreTests(unittest.TestCase):
         with self.assertRaises(PackError):
             self.store.get_active("synthetic-pack")
 
+    def test_active_pointer_rejects_corruption_and_manifest_reformatting(self) -> None:
+        active = self.store.install_and_activate(self.source)
+        pointer = self.root / "store" / "active" / "synthetic-pack.json"
+        original = json.loads(pointer.read_text(encoding="utf-8"))
+        for payload, error in ((b"\xff", "pointer is invalid"), (b"{" * 4097, "pointer is too large"),
+                               (b"{}", "invalid fields"),
+                               (json.dumps({**original, "pack_id": "other-pack"}).encode(), "identity mismatch")):
+            with self.subTest(error=error):
+                pointer.write_bytes(payload)
+                with self.assertRaisesRegex(PackError, error):
+                    self.store.get_active("synthetic-pack")
+        pointer.write_text(json.dumps(original), encoding="utf-8")
+        manifest = active.directory / "manifest.json"
+        manifest.write_bytes(manifest.read_bytes() + b"\n")
+        with self.assertRaisesRegex(PackError, "manifest was modified"):
+            self.store.get_active("synthetic-pack")
+
+    def test_active_pointer_cannot_be_replaced_with_symlink(self) -> None:
+        self.store.install_and_activate(self.source)
+        pointer = self.root / "store" / "active" / "synthetic-pack.json"
+        saved = self.root / "saved-pointer.json"
+        pointer.rename(saved)
+        pointer.symlink_to(saved)
+        with self.assertRaisesRegex(PackError, "pointer is a symlink"):
+            self.store.get_active("synthetic-pack")
+
     def test_store_cannot_be_nested_in_source(self) -> None:
         nested = PackStore(self.source / "data")
         with self.assertRaisesRegex(PackError, "overlap"):

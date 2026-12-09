@@ -61,6 +61,24 @@ class SettingsTests(unittest.TestCase):
         with patch.dict("os.environ", dict(environment, FIELDGUIDE_PILOT_REFERENCE_PACK=str(PILOT))):
             self.assertEqual(Settings.from_env().pilot_reference_pack, PILOT)
 
+    def test_library_requires_an_absolute_path_and_digest_and_excludes_pilot(self) -> None:
+        key = {"BUNKER_MODULE_SIGNING_KEY": encoded(KEY)}
+        library = {"FIELDGUIDE_LIBRARY_DB": str(ROOT / "library.sqlite3"), "FIELDGUIDE_LIBRARY_SHA256": "a" * 64}
+        for args in (
+            {"FIELDGUIDE_LIBRARY_DB": library["FIELDGUIDE_LIBRARY_DB"]},
+            {"FIELDGUIDE_LIBRARY_SHA256": library["FIELDGUIDE_LIBRARY_SHA256"]},
+            {**library, "FIELDGUIDE_LIBRARY_DB": "relative.sqlite3"},
+            {**library, "FIELDGUIDE_PILOT_REFERENCE_PACK": str(PILOT)},
+        ):
+            with self.subTest(args=args), patch.dict("os.environ", {**key, **args}, clear=True):
+                with self.assertRaisesRegex(ValueError, "absolute library DB"):
+                    Settings.from_env()
+        with patch.dict("os.environ", {**key, **library}, clear=True):
+            settings = Settings.from_env()
+        self.assertIsNone(settings.pilot_reference_pack)
+        self.assertEqual(settings.library_database, ROOT / "library.sqlite3")
+        self.assertEqual(settings.library_sha256, "a" * 64)
+
 
 class AuthTests(unittest.TestCase):
     def test_accepts_core_token(self) -> None:

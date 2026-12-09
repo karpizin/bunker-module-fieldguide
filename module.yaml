@@ -1,9 +1,9 @@
-# Enabled only on the dedicated FieldGuide development branch, not in release profiles.
+# Development profiles opt in through a disposable copy of this manifest.
 schema_version: bunker.module/v1
 id: fieldguide
-version: 0.0.1
+version: 0.1.0
 display_name: Bunker FieldGuide
-enabled: true
+enabled: false
 runtime:
   kind: external-http
   adapter: http-json-v1

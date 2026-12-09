@@ -13,12 +13,12 @@ class ManifestContractTests(unittest.TestCase):
     def setUpClass(cls) -> None:
         cls.manifest = yaml.safe_load((ROOT / "module.yaml").read_text(encoding="utf-8"))
 
-    def test_dedicated_dev_manifest_is_enabled_and_offline(self) -> None:
+    def test_shared_manifest_is_opt_in_and_offline(self) -> None:
         manifest = self.manifest
         self.assertEqual(manifest["schema_version"], "bunker.module/v1")
         self.assertEqual(manifest["id"], "fieldguide")
         self.assertEqual(manifest["version"], (ROOT / "VERSION").read_text().strip())
-        self.assertIs(manifest["enabled"], True)
+        self.assertIs(manifest["enabled"], False)
         self.assertEqual(manifest["network"]["mode"], "offline")
 
     def test_runtime_routes_match_service(self) -> None:
