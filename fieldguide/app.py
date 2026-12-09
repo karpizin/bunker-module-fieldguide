@@ -54,6 +54,7 @@ class Settings:
     inference_url: str = "http://127.0.0.1:11434"
     chat_model: str | None = None
     chat_url: str | None = None
+    allow_internal_library: bool = False
 
     @classmethod
     def from_env(cls) -> Settings:
@@ -77,7 +78,8 @@ class Settings:
                    pilot_reference_pack=pilot_reference_pack, library_database=Path(database) if database else None,
                    library_sha256=digest, inference_url=os.environ.get("FIELDGUIDE_OLLAMA_URL", cls.inference_url),
                    chat_model=os.environ.get("FIELDGUIDE_CHAT_MODEL") or None,
-                   chat_url=os.environ.get("FIELDGUIDE_CHAT_URL") or None)
+                   chat_url=os.environ.get("FIELDGUIDE_CHAT_URL") or None,
+                   allow_internal_library=os.environ.get("FIELDGUIDE_ALLOW_INTERNAL_LIBRARY") == "1")
 
 
 def verify_token(token: str, signing_key: bytes, required_scope: str) -> dict[str, Any]:
@@ -124,7 +126,8 @@ class FieldGuideServer(ThreadingHTTPServer):
         self.library = settings.library_database is not None
         if self.library:
             self.reference = LibrarySearch.load(settings.library_database, settings.library_sha256,
-                                                Ollama(settings.inference_url, settings.chat_url), settings.chat_model)
+                                                Ollama(settings.inference_url, settings.chat_url), settings.chat_model,
+                                                allow_internal=settings.allow_internal_library)
         else:
             self.reference = PilotReference.load(settings.pilot_reference_pack) if settings.pilot_reference_pack else None
         super().__init__(address, FieldGuideHandler)
