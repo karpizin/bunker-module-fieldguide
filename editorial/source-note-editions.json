@@ -1,0 +1,9 @@
+{
+  "expedition-usgs-water-preparation.jsonl": {
+    "title": "U.S. Geological Survey (2018), Preparations for Water Sampling, Techniques and Methods 9-A1",
+    "sha256": "46058c36d6c87f3b2a3add241306c2cc97bca9d729ce25587fada88d7dfd2c0e",
+    "source": "https://pubs.usgs.gov/publication/tm9A1",
+    "basis": "USGS-authored material; USGS U.S. public-domain policy: https://www.usgs.gov/information-policies-and-instructions/copyrights-and-credits",
+    "scope": "Text-only local draft. Excludes original illustrations and separately credited third-party material. Scientific sampling, not a drinking-water recommendation."
+  }
+}

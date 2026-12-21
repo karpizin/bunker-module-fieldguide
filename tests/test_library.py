@@ -5,6 +5,7 @@ from pathlib import Path
 import tempfile
 import unittest
 from unittest.mock import patch
+from urllib.parse import parse_qs, urlsplit
 
 from fieldguide.inference import InferenceError, Ollama, normalize
 from fieldguide.library import LibrarySearch, build_library, file_sha256, main
@@ -42,12 +43,62 @@ class LibraryTest(unittest.TestCase):
         self.manifest.write_bytes(FIXTURE.read_bytes())
         self.model = TestInference()
 
-    def build(self, *, digest=None):
+    def build(self, *, digest=None, allow_internal=False):
         return build_library(self.manifest, digest or file_sha256(self.manifest), self.database,
-                             "embed:test", MODEL_DIGEST, 2, self.model)
+                             "embed:test", MODEL_DIGEST, 2, self.model, allow_internal=allow_internal)
 
-    def load(self, chat="chat:test"):
-        return LibrarySearch.load(self.database, file_sha256(self.database), self.model, chat)
+    def load(self, chat="chat:test", *, allow_internal=False):
+        return LibrarySearch.load(self.database, file_sha256(self.database), self.model, chat,
+                                  allow_internal=allow_internal)
+
+    def test_local_wikipedia_links_are_separate_from_evidence(self):
+        doc = json.loads(self.manifest.read_bytes())
+        link = {"page_ref": doc["sources"][0]["sections"][0]["page_ref"],
+                "source_path": "/content/wikipedia_ru_all_2026-01/Код Морзе",
+                "title": "Код Морзе — Википедия", "language": "ru"}
+        doc.update(distribution="internal", local_wikipedia=[link])
+        self.manifest.write_text(json.dumps(doc), encoding="utf-8")
+        self.build(allow_internal=True)
+        guide = self.load(allow_internal=True)
+        result = guide.search("сигнал SOS", "RU")
+        card = result["items"][0]
+        related, = card["related_wikipedia"]
+        self.assertEqual(related["title"], link["title"])
+        self.assertEqual(related["language"], link["language"])
+        self.assertEqual(related["source_path"], link["source_path"])
+        viewer = urlsplit(related["viewer_url"])
+        self.assertEqual((viewer.netloc, viewer.path), ("", "/wiki/article"))
+        self.assertEqual(parse_qs(viewer.query), {"path": [link["source_path"]]})
+        self.assertNotIn(link["title"], "".join(self.model.passages))
+        self.assertEqual(card["body_markdown"], doc["sources"][0]["sections"][0]["text"])
+        without_chat = self.load(chat=None, allow_internal=True).search("как позвать на помощь", "RU")
+        self.assertEqual(without_chat["related_items"][0]["related_wikipedia"], [related])
+
+    def test_local_wikipedia_rejects_release_and_invalid_links(self):
+        doc = json.loads(self.manifest.read_bytes())
+        link = {"page_ref": doc["sources"][0]["sections"][0]["page_ref"],
+                "source_path": "/content/wikipedia_en_all_2026-01/Morse_code",
+                "title": "Morse code", "language": "en"}
+        cases = (
+            (False, [link], "explicitly internal corpus"),
+            (True, [dict(link, page_ref="missing")], "missing or ambiguous"),
+            (True, [link, link], "duplicate"),
+            (True, [dict(link, language="english")], "invalid article language"),
+            *((True, [dict(link, source_path=path)], "invalid local Wikipedia article path")
+              for path in ("https://example.test/article", "//example.test/content/wikipedia_en/title",
+                           "/content/wikipedia_en/../private", "/content/wikipedia_en/a%2Fb",
+                           "/content/wikipedia_en/page?redirect=x", "/content/wikipedia_en/page#id",
+                           "/content/wikipedia_en//page", "/content/not_wikipedia/page")),
+        )
+        for internal, links, message in cases:
+            with self.subTest(internal=internal, links=links):
+                payload = dict(doc, local_wikipedia=links)
+                if internal:
+                    payload["distribution"] = "internal"
+                self.manifest.write_text(json.dumps(payload), encoding="utf-8")
+                with self.assertRaisesRegex(ValueError, message):
+                    self.build(allow_internal=internal)
+                self.assertFalse(self.database.exists())
 
     def test_paraphrase_is_grounded_in_exact_local_passage(self):
         self.build()

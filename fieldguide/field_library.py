@@ -24,6 +24,7 @@ CHAPTERS = (
     ("remote-field-maintenance", "https://www.energy.gov/cmei/systems/solar-integration-solar-energy-and-storage-basics"),
     ("wilderness-response", "https://mchs.gov.ru/deyatelnost/bezopasnost-grazhdan/kak-pravilno-vyzvat-skoruyu_5"),
     ("field-observations", "https://www.weather.gov/rnk/outdoorsflooding"),
+    ("field-communications", "https://www.itu.int/en/ITU-R/study-groups/rsg3/rwp3m/Pages/recp1144tables.aspx"),
 )
 HEADING = re.compile(r"^## ([a-z0-9-]+) \| ([^\n]+)\n", re.MULTILINE)
 DRAFT_HEADING = re.compile(r"^## ([^\n]+)\n", re.MULTILINE)
@@ -103,7 +104,8 @@ def reviewed_inputs(review: Path) -> list[tuple[dict, str]]:
     return result
 
 
-def field_manifest(pilots: Path, editorial: Path, draft_review: Path | None = None) -> tuple[dict, dict]:
+def field_manifest(pilots: Path, editorial: Path, draft_review: Path | None = None,
+                   *, wiki_links: Path | None = None) -> tuple[dict, dict]:
     doc = pilot_manifest(pilots)
     doc.update(library_id="fieldguide-field-reference", version="0.3.0")
     pins = {}
@@ -116,6 +118,10 @@ def field_manifest(pilots: Path, editorial: Path, draft_review: Path | None = No
         for source, digest in reviewed_inputs(draft_review):
             pins[source["id"]] = digest
             doc["sources"].append(source)
+    if wiki_links is not None:
+        raw = wiki_links.read_bytes()
+        doc["local_wikipedia"] = json.loads(raw)
+        pins["local_wikipedia"] = hashlib.sha256(raw).hexdigest()
     return doc, pins
 
 
@@ -124,9 +130,10 @@ def main() -> None:
     parser.add_argument("--pilot-root", required=True, type=Path)
     parser.add_argument("--editorial-root", required=True, type=Path)
     parser.add_argument("--draft-review", type=Path, help="add all pinned local author drafts from a review inventory")
+    parser.add_argument("--wiki-links", type=Path, help="add curated cross-references to installed Wikipedia articles")
     parser.add_argument("--output", required=True, type=Path)
     args = parser.parse_args()
-    doc, pins = field_manifest(args.pilot_root, args.editorial_root, args.draft_review)
+    doc, pins = field_manifest(args.pilot_root, args.editorial_root, args.draft_review, wiki_links=args.wiki_links)
     raw = (json.dumps(doc, ensure_ascii=False, sort_keys=True, indent=2) + "\n").encode()
     with args.output.open("xb") as stream:
         stream.write(raw)

@@ -16,7 +16,7 @@ from contextlib import closing
 from dataclasses import dataclass
 from operator import mul
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import urlencode, urlsplit
 
 from .inference import MODEL, SHA256, InferenceError, Ollama
 from .research import index_extracts
@@ -51,6 +51,43 @@ CREATE TABLE sections (id INTEGER PRIMARY KEY, citation_id TEXT UNIQUE, source_i
 CREATE INDEX sections_region ON sections(region);
 CREATE VIRTUAL TABLE terms USING fts5(title, body, tokenize='unicode61');
 """
+
+WIKI_ARCHIVE = re.compile(r"wikipedia_[a-z0-9_-]{1,150}")
+
+
+def _index_wikipedia_links(connection: sqlite3.Connection, links: object) -> None:
+    _require(isinstance(links, list) and bool(links), "expected a nonempty local Wikipedia link list")
+    connection.execute("""
+        CREATE TABLE wikipedia_links (
+            section_id INTEGER NOT NULL REFERENCES sections(id),
+            source_path TEXT NOT NULL,
+            title TEXT NOT NULL,
+            language TEXT NOT NULL,
+            PRIMARY KEY (section_id, source_path)
+        )
+    """)
+    seen = set()
+    for link in links:
+        _fields(link, "page_ref source_path title language")
+        ref = _text(link["page_ref"], 200)
+        path = _text(link["source_path"], 500)
+        parts = path.split("/")
+        _require(len(path.encode("utf-8")) <= 500 and len(parts) >= 4 and parts[:2] == ["", "content"]
+                 and bool(WIKI_ARCHIVE.fullmatch(parts[2]))
+                 and all(part and part == part.strip() and part != "." for part in parts[3:])
+                 and ".." not in path and not any(c in path for c in "\\%?#")
+                 and not any(ord(c) < 32 or ord(c) == 127 for c in path), "invalid local Wikipedia article path")
+        language = _text(link["language"], 12)
+        _require(bool(re.fullmatch(r"[a-z]{2,3}(?:-[A-Za-z]{2,8})?", language)), "invalid article language")
+        title = _text(link["title"], 200)
+        _require("\n" not in title and "\t" not in title, "invalid article title")
+        rows = connection.execute("SELECT id FROM sections WHERE page_ref=? LIMIT 2", (ref,)).fetchall()
+        _require(len(rows) == 1, f"missing or ambiguous Wikipedia link target: {ref}")
+        key = (rows[0][0], path)
+        _require(key not in seen, f"duplicate local Wikipedia link: {ref}")
+        seen.add(key)
+        connection.execute("INSERT INTO wikipedia_links VALUES (?, ?, ?, ?)", (*key, title, language))
+    connection.execute("INSERT INTO metadata VALUES ('wikipedia_links', ?)", (str(len(seen)),))
 
 
 def file_sha256(path: Path) -> str:
@@ -124,7 +161,9 @@ def build_library(manifest: Path, manifest_sha256: str, output: Path, model: str
         _require(allow_internal, "internal corpus requires explicit opt-in")
         del document["distribution"]
     _require(not research_dirs or internal, "research extracts require an explicitly internal corpus")
-    _fields(document, "schema library_id version sources")
+    has_wiki = isinstance(document, dict) and "local_wikipedia" in document
+    _require(not has_wiki or internal, "local Wikipedia links require an explicitly internal corpus")
+    _fields(document, "schema library_id version sources" + (" local_wikipedia" if has_wiki else ""))
     _require(document["schema"] == SCHEMA and bool(ID.fullmatch(_text(document["library_id"], 80)))
              and bool(ID.fullmatch(_text(document["version"], 80))), "invalid library ID or schema")
     _require(isinstance(document["sources"], list) and bool(document["sources"]), "library is empty")
@@ -176,6 +215,8 @@ def build_library(manifest: Path, manifest_sha256: str, output: Path, model: str
                     if len(batch) == 32:
                         flush()
             flush()
+            if has_wiki:
+                _index_wikipedia_links(connection, document["local_wikipedia"])
             if research_dirs:
                 connection.executemany("INSERT INTO metadata VALUES (?, ?)", index_extracts(connection, research_dirs).items())
             inference.check_model(model, digest)
@@ -302,7 +343,19 @@ class LibrarySearch:
                             if identifier not in found or found[identifier]["citation_id"] not in cited)
 
             def public(entry):
-                return {k: v for k, v in entry.items() if k != "answer_mode"}
+                card = {k: v for k, v in entry.items() if k != "answer_mode"}
+                if metadata.get("wikipedia_links"):
+                    rows = db.execute(
+                        "SELECT w.title,w.language,w.source_path FROM wikipedia_links w "
+                        "JOIN sections s ON s.id=w.section_id WHERE s.citation_id=? ORDER BY w.source_path",
+                        (entry["citation_id"],),
+                    )
+                    links = [dict(title=title, language=language, source_path=source_path,
+                                  viewer_url="/wiki/article?" + urlencode({"path": source_path}))
+                             for title, language, source_path in rows]
+                    if links:
+                        card["related_wikipedia"] = links
+                return card
 
             if selected:
                 result["status"] = "matches"
