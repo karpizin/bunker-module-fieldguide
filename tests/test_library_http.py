@@ -123,7 +123,8 @@ class LibraryHTTPTests(unittest.TestCase):
             yield server.server_port
 
     def post(self, port, query="как позвать на помощь", *, scope=None, region="RU", route="/tools/search", **args):
-        payload = {"query": query, "region": region, **args} if route == "/tools/search" else {}
+        payload = ({"query": query, "region": region, **args} if route == "/tools/search"
+                   else {"region": region, **args} if route == "/tools/catalog" else args)
         headers = {"Content-Type": "application/json"}
         if scope != "anonymous":
             headers["Authorization"] = "Bearer " + (token() if scope is None else token(scp=[scope]))
@@ -143,8 +144,40 @@ class LibraryHTTPTests(unittest.TestCase):
         with self.module() as port:
             status, body = self.post(port, route="/tools/capabilities")
         self.assertEqual(status, 200)
-        self.assertEqual(body["result"]["features"], ["library_search", "hybrid_search", "grounded_answers"])
+        self.assertEqual(body["result"]["features"], ["library_search", "hybrid_search", "library_catalog", "grounded_answers"])
         self.assertEqual(file_sha256(self.database), self.digest)
+
+    def test_catalog_and_card_without_inference(self):
+        with self.module() as port:
+            status, body = self.post(port, route="/tools/catalog", region="RU")
+            self.assertEqual(status, 200)
+            catalog = body["result"]
+            self.assertEqual(catalog["total"], 2)
+            self.assertEqual(catalog["generation_sha256"], self.digest)
+            self.assertTrue(all("body_markdown" not in item for item in catalog["items"]))
+            self.assertEqual(self.post(port, route="/tools/catalog", region="RU-MOS")[1]["result"]["total"], 3)
+            self.assertEqual(self.post(port, route="/tools/catalog", topic="missing")[1]["result"]["total"], 0)
+            for route, args in (("/tools/catalog", {}),
+                                ("/tools/card", {"citation": MORSE, "generation_sha256": self.digest})):
+                self.assertEqual(self.post(port, route=route, scope="anonymous", **args)[0], 401)
+                self.assertEqual(self.post(port, route=route, scope="fieldguide.edit", **args)[0], 403)
+            self.assertEqual(self.post(port, route="/tools/catalog", offset=True)[0], 400)
+            status, body = self.post(port, route="/tools/card", citation=MORSE, generation_sha256=self.digest)
+            self.assertEqual(status, 200)
+            self.assertEqual(body["result"]["citation_id"], MORSE)
+            self.assertTrue(body["result"]["body_markdown"])
+            self.assertEqual(self.post(port, route="/tools/card", citation=MORSE, generation_sha256="0"*64)[0], 404)
+        self.assertEqual(self.provider.calls, [])
+
+    def test_search_can_skip_chat(self):
+        with self.module() as port:
+            status, body = self.post(port, include_answer=False)
+        self.assertEqual(status, 200)
+        result = body["result"]
+        self.assertEqual(result["generation_sha256"], self.digest)
+        self.assertTrue(result["answer_available"])
+        self.assertNotIn("answer", result)
+        self.assertNotIn("/api/chat", [call[0] for call in self.provider.calls])
 
     def test_hybrid_search_linked_citations_do_not_expose_region_or_restricted_text(self):
         for alternate in (False, True):

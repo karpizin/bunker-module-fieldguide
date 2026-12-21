@@ -29,7 +29,8 @@ class ManifestContractTests(unittest.TestCase):
         self.assertEqual(manifest["data_plane"], {
             "protocol": "bunker.module.jobs/v1",
             "base_path": "/tools",
-            "views": [{"method": "POST", "path": "/search", "required_scopes": ["fieldguide.read"]}],
+            "views": [{"method": "POST", "path": path, "required_scopes": ["fieldguide.read"]}
+                      for path in ("/search", "/catalog", "/card")],
         })
         self.assertEqual(len(manifest["tools"]), 1)
         tool = manifest["tools"][0]

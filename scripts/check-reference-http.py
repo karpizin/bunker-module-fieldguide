@@ -62,7 +62,7 @@ def smoke(database: Path, sha: str, cases: list, titles: dict, *, allow_internal
             assert request(port, "/tools/search", probe, token(key, "denied", "fieldguide.edit"))[0] == 403
             assert request(port, "/v1/observations", {}, auth[0])[0] == 404
             status, capabilities = request(port, "/tools/capabilities", {}, auth[0])
-            assert status == 200 and capabilities["result"]["features"] == ["library_search", "hybrid_search"]
+            assert status == 200 and capabilities["result"]["features"] == ["library_search", "hybrid_search", "library_catalog"]
             times = []
             for index, (query, expected) in enumerate(cases):
                 actual_query = titles[expected] if expected_mode == "lexical_fallback" else query

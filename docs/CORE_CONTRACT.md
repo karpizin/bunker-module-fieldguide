@@ -1,6 +1,6 @@
 # FieldGuide / Bunker Core: контракт подключения
 
-Манифест объявляет текстовый поиск, но по умолчанию выключен.
+Манифест объявляет текстовый поиск, каталог и открытие карточек, но по умолчанию выключен.
 Локальный профиль Ops включает только временную копию манифеста и
 подключает поиск к Core и Console. Стандартная поставка не меняется.
 Общий выпуск до полной приёмки закрыт.
@@ -10,11 +10,11 @@
 
 | Поверхность | Текущий контракт | Решение FieldGuide |
 |---|---|---|
-| Manifest | `bunker.module/v1`, `external-http`, `http-json-v1`, semver compatibility и health; загрузчик проверяет известные YAML-поля | `id: fieldguide`, `endpoint_env: BUNKER_FIELDGUIDE_URL`, `network.mode: offline`, начальный диапазон `>=0.4.11 <0.5.0` |
+| Manifest | `bunker.module/v1`, `external-http`, `http-json-v1`, semver compatibility и health; загрузчик проверяет известные YAML-поля | `id: fieldguide`, `endpoint_env: BUNKER_FIELDGUIDE_URL`, `network.mode: offline`, диапазон `>=0.4.11 <=0.5.1` |
 | Agent tools | Core требует authenticated caller и `required_scopes` до вызова; даже read-only tool получает короткоживущий module-specific JWT | Все read tools требуют `fieldguide.read`. Module проверяет HS256, `iss`, `aud=fieldguide`, `exp`, `sid`, `scp`; `sub` - единственный owner ID |
 | Tool payload | `POST` получает только schema-validated JSON arguments; результат - `{"ok":true,"result":...}` или стандартная ошибка, максимум 64 KiB | Не принимать `user_id`/`owner_id` из arguments; не возвращать большие фото или страницы через tool |
 | Assets/jobs | `bunker.module.jobs/v1` включается только manifest `data_plane`, имеет фиксированные `/assets`, `/jobs`, SSE/Range и owner-bound JWT | Фото и долгое VLM-определение проходят через assets/jobs с `Idempotency-Key`, не через синхронный tool |
-| UI views/commands | Дополнительные маршруты требуют точного объявления в `data_plane.views`/`commands`; views только `.read` scopes | В профиле пилота `POST /v1/modules/fieldguide/search` требует `fieldguide.read`. Маршруты полевого дневника относятся к Field Journal. |
+| UI views/commands | Дополнительные маршруты требуют точного объявления в `data_plane.views`/`commands`; views только `.read` scopes | `POST /v1/modules/fieldguide/search`, `/catalog` и `/card` требуют `fieldguide.read`. Маршруты полевого дневника относятся к Field Journal. |
 | Backup/restore | `bunker.module.operations/v1` объявляется отдельно; backup/restore вызываются админом через Core и обрабатываются модулем | Не объявлять до реализации FG-16; stateful выпуск должен иметь оба метода, проверку snapshot и атомарный restore |
 
 Источники контракта в репозитории `bunker-ai`:

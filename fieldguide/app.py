@@ -19,11 +19,13 @@ from typing import Any
 
 from .inference import Ollama
 from .library import LibrarySearch
-from .pilot_reference import MAX_RESULTS as PILOT_MAX_RESULTS, PilotReference
+from .pilot_reference import PilotReference
 
 MODULE_ID = "fieldguide"
 MAX_BODY_BYTES = 8192
 SEARCH_PATH = "/tools/search"
+CATALOG_PATH = "/tools/catalog"
+CARD_PATH = "/tools/card"
 READ_SCOPE = "fieldguide.read"
 
 
@@ -196,7 +198,10 @@ class FieldGuideHandler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:
         reference = self.server.reference
-        if self.path != "/tools/capabilities" and not (self.path == SEARCH_PATH and reference is not None):
+        if self.path != "/tools/capabilities" and not (
+            (self.path == SEARCH_PATH and reference is not None) or
+            (self.path in (CATALOG_PATH, CARD_PATH) and isinstance(reference, LibrarySearch))
+        ):
             self._respond(HTTPStatus.NOT_FOUND, {"ok": False, "error": {"code": "not_found", "message": "Route not found", "retryable": False}})
             return
         if self._authenticate(READ_SCOPE) is None:
@@ -204,14 +209,31 @@ class FieldGuideHandler(BaseHTTPRequestHandler):
         arguments = self._read_arguments()
         if arguments is None:
             return
-        if self.path == SEARCH_PATH and reference is not None:
+        if self.path in (SEARCH_PATH, CATALOG_PATH, CARD_PATH) and reference is not None:
             try:
-                if not {"query", "region"} <= arguments.keys() <= {"query", "region", "limit"}:
-                    raise ValueError
-                result = reference.search(arguments["query"], arguments["region"],
-                                          arguments.get("limit", PILOT_MAX_RESULTS))
+                if self.path == CATALOG_PATH:
+                    if not {"region"} <= arguments.keys() <= {"region", "topic", "offset"}:
+                        raise ValueError
+                    result = reference.catalog(**arguments)
+                elif self.path == CARD_PATH:
+                    if arguments.keys() != {"citation", "generation_sha256"}:
+                        raise ValueError
+                    result = reference.card(**arguments)
+                    if result is None:
+                        self._respond(HTTPStatus.NOT_FOUND, {"ok": False, "error": {"code": "card_not_found", "message": "Card or cited generation not found", "retryable": False}})
+                        return
+                else:
+                    allowed = {"query", "region", "limit"}
+                    if isinstance(reference, LibrarySearch):
+                        allowed.add("include_answer")
+                    if not {"query", "region"} <= arguments.keys() <= allowed:
+                        raise ValueError
+                    result = reference.search(**arguments)
             except ValueError:
-                self._respond(HTTPStatus.BAD_REQUEST, {"ok": False, "error": {"code": "invalid_arguments", "message": "Expected query, region and optional limit (1-5)", "retryable": False}})
+                message = {CATALOG_PATH: "Expected region and optional topic and offset",
+                           CARD_PATH: "Expected citation and generation_sha256"}.get(
+                               self.path, "Expected query, region and optional limit (1-5)")
+                self._respond(HTTPStatus.BAD_REQUEST, {"ok": False, "error": {"code": "invalid_arguments", "message": message, "retryable": False}})
                 return
             except (OSError, sqlite3.Error):
                 self._respond(HTTPStatus.SERVICE_UNAVAILABLE, {"ok": False, "error": {"code": "library_unavailable", "message": "Library generation is unavailable", "retryable": False}})
@@ -222,7 +244,7 @@ class FieldGuideHandler(BaseHTTPRequestHandler):
                 return
             features = []
             if self.server.library:
-                features = ["library_search", "hybrid_search"]
+                features = ["library_search", "hybrid_search", "library_catalog"]
                 if self.server.settings.chat_model:
                     features.append("grounded_answers")
             elif reference is not None:

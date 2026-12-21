@@ -9,7 +9,7 @@ runtime:
   adapter: http-json-v1
   endpoint_env: BUNKER_FIELDGUIDE_URL
 compatibility:
-  bunker: ">=0.4.11 <0.5.0"
+  bunker: ">=0.4.11 <=0.5.1"
 network:
   mode: offline
 health:
@@ -21,6 +21,12 @@ data_plane:
   views:
     - method: POST
       path: /search
+      required_scopes: [fieldguide.read]
+    - method: POST
+      path: /catalog
+      required_scopes: [fieldguide.read]
+    - method: POST
+      path: /card
       required_scopes: [fieldguide.read]
 tools:
   - name: fieldguide.capabilities

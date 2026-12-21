@@ -49,7 +49,7 @@ assert request(bearer, "/v1/observations")[0] == 404
 pack = os.environ.get("FIELDGUIDE_PILOT_REFERENCE_PACK")
 library = os.environ.get("FIELDGUIDE_LIBRARY_DB")
 if library:
-    assert body["result"]["features"] == ["library_search", "hybrid_search"], body
+    assert body["result"]["features"] == ["library_search", "hybrid_search", "library_catalog"], body
     probe = {"query": "контрольнаяполеваяпроверка00", "region": "GLOBAL"}
     assert request(None, "/tools/search", probe)[0] == 401
     assert request(token("smoke-user-b", "fieldguide.edit"), "/tools/search", probe)[0] == 403

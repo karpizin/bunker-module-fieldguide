@@ -23,6 +23,7 @@ from .research import index_extracts
 
 SCHEMA = "fieldguide.library/v1"
 MAX_RESULTS = 5
+CATALOG_PAGE_SIZE = 30
 MIN_EVIDENCE_COSINE = 0.50
 MIN_REFERENCE_COSINE = 0.55
 ID = re.compile(r"[a-z0-9][a-z0-9_.-]{0,79}")
@@ -236,6 +237,7 @@ class LibrarySearch:
     inference: Ollama
     chat_model: str | None
     identity: tuple[int, ...]
+    digest: str
 
     @classmethod
     def load(cls, database: Path, digest: str, inference: Ollama, chat_model: str | None,
@@ -245,7 +247,7 @@ class LibrarySearch:
         _require(bool(SHA256.fullmatch(digest)) and file_sha256(database) == digest
                  and _file_identity(database) == identity, "library artifact digest mismatch")
         _require(chat_model is None or bool(MODEL.fullmatch(chat_model)), "invalid chat model")
-        library = cls(database, {}, inference, chat_model, identity)
+        library = cls(database, {}, inference, chat_model, identity, digest)
         with library._connect() as connection:
             library.metadata.update(connection.execute("SELECT name, value FROM metadata"))
         _require(library.metadata.get("schema") == SCHEMA, "unsupported library schema")
@@ -259,18 +261,70 @@ class LibrarySearch:
             raise OSError("library generation changed after startup")
         return closing(sqlite3.connect(self.database.as_uri() + "?mode=ro&immutable=1", uri=True))
 
+    def catalog(self, region: str, topic: str | None = None, offset: int = 0) -> dict:
+        _require(isinstance(region, str) and bool(REGION.fullmatch(region))
+                 and (topic is None or isinstance(topic, str) and bool(ID.fullmatch(topic)))
+                 and type(offset) is int and 0 <= offset <= 2**31 - 1, "invalid catalog arguments")
+        scopes = ("GLOBAL", region.split("-")[0], region)
+        with self._connect() as db:
+            topics = [dict(id=key, title=title, count=count) for key, title, count in db.execute(
+                "SELECT a.id,a.title,COUNT(*) FROM sources a JOIN sections s ON s.source_id=a.id "
+                "WHERE s.region IN (?,?,?) GROUP BY a.id,a.title ORDER BY a.title,a.id", scopes)]
+            total = sum(entry["count"] for entry in topics if topic is None or entry["id"] == topic)
+            rows = db.execute(
+                "SELECT s.citation_id,s.page_ref,s.title,a.title,s.region "
+                "FROM sections s JOIN sources a ON a.id=s.source_id WHERE s.region IN (?,?,?) "
+                "AND (? IS NULL OR a.id=?) ORDER BY a.title,a.id,s.id LIMIT ? OFFSET ?",
+                (*scopes, topic, topic, CATALOG_PAGE_SIZE, offset))
+            keys = ("citation_id", "page_ref", "title", "source_title", "region")
+            items = [dict(zip(keys, row)) for row in rows]
+        end = offset + len(items)
+        return {"pack_id": self.metadata["library_id"], "pack_version": self.metadata["version"],
+                "generation_sha256": self.digest, "region": region, "topics": topics, "items": items,
+                "total": total, "previous_offset": max(0, min(offset, total) - CATALOG_PAGE_SIZE) if offset else None,
+                "next_offset": end if end < total else None}
+
+    def _public_card(self, db, entry):
+        card = {k: v for k, v in entry.items() if k != "answer_mode"}
+        if self.metadata.get("wikipedia_links"):
+            rows = db.execute(
+                "SELECT w.title,w.language,w.source_path FROM wikipedia_links w "
+                "JOIN sections s ON s.id=w.section_id WHERE s.citation_id=? ORDER BY w.source_path",
+                (entry["citation_id"],))
+            links = [dict(title=title, language=language, source_path=source_path,
+                          viewer_url="/wiki/article?" + urlencode({"path": source_path}))
+                     for title, language, source_path in rows]
+            if links:
+                card["related_wikipedia"] = links
+        return card
+
+    def card(self, citation: str, generation_sha256: str) -> dict | None:
+        _require(isinstance(citation, str) and 1 <= len(citation) <= 242
+                 and isinstance(generation_sha256, str) and bool(SHA256.fullmatch(generation_sha256)),
+                 "invalid card locator")
+        if generation_sha256 != self.digest:
+            return None
+        with self._connect() as db:
+            row = db.execute(
+                "SELECT s.citation_id,s.page_ref,s.title,a.title,a.uri,a.edition,s.body,s.region "
+                "FROM sections s JOIN sources a ON a.id=s.source_id WHERE s.citation_id=?", (citation,)).fetchone()
+            keys = ("citation_id", "page_ref", "title", "source_title", "source_uri", "edition", "body_markdown", "region")
+            return self._public_card(db, dict(zip(keys, row))) if row else None
+
     def search(self, query: str, region: str, limit: int = MAX_RESULTS,
-               *, candidate_trace: list[str] | None = None) -> dict:
+               *, candidate_trace: list[str] | None = None, include_answer: bool = True) -> dict:
         _require(isinstance(query, str) and 1 <= len(query.strip()) <= 256 and bool(WORDS.search(query))
                  and isinstance(region, str) and bool(REGION.fullmatch(region))
-                 and type(limit) is int and 1 <= limit <= MAX_RESULTS, "invalid search arguments")
+                 and type(limit) is int and 1 <= limit <= MAX_RESULTS
+                 and type(include_answer) is bool, "invalid search arguments")
         query = query.strip()
         words = list(dict.fromkeys(word for word in WORDS.findall(query.casefold()) if word not in STOP_WORDS))
         cues = tuple(cue for cue in REFERENCE_CUES if cue.search(query))
         scopes = ("GLOBAL", region.split("-")[0], region)
         metadata = self.metadata
         result = {"pack_id": metadata["library_id"], "pack_version": metadata["version"], "region": region,
-                  "status": "insufficient_evidence", "items": [], "search_mode": "lexical", "answer_status": "disabled"}
+                  "generation_sha256": self.digest, "status": "insufficient_evidence", "items": [],
+                  "search_mode": "lexical", "answer_status": "disabled", "answer_available": False}
 
         with self._connect() as db:
             lexical = [row[0] for row in db.execute(
@@ -322,7 +376,8 @@ class LibrarySearch:
                         for identifier, entry in found.items() if entry["answer_mode"] == "answerable"
                         and (identifier in lexical or semantic_scores.get(identifier, 0) >= MIN_EVIDENCE_COSINE)
                         for paragraph in re.split(r"\n\s*\n", entry["body_markdown"]) if paragraph.strip()]
-            if self.chat_model:
+            result["answer_available"] = bool(self.chat_model and evidence)
+            if self.chat_model and include_answer:
                 result["answer_status"] = "insufficient_evidence"
                 if evidence:
                     try:
@@ -343,19 +398,7 @@ class LibrarySearch:
                             if identifier not in found or found[identifier]["citation_id"] not in cited)
 
             def public(entry):
-                card = {k: v for k, v in entry.items() if k != "answer_mode"}
-                if metadata.get("wikipedia_links"):
-                    rows = db.execute(
-                        "SELECT w.title,w.language,w.source_path FROM wikipedia_links w "
-                        "JOIN sections s ON s.id=w.section_id WHERE s.citation_id=? ORDER BY w.source_path",
-                        (entry["citation_id"],),
-                    )
-                    links = [dict(title=title, language=language, source_path=source_path,
-                                  viewer_url="/wiki/article?" + urlencode({"path": source_path}))
-                             for title, language, source_path in rows]
-                    if links:
-                        card["related_wikipedia"] = links
-                return card
+                return self._public_card(db, entry)
 
             if selected:
                 result["status"] = "matches"

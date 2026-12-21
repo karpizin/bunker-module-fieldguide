@@ -8,7 +8,7 @@ from unittest.mock import patch
 from urllib.parse import parse_qs, urlsplit
 
 from fieldguide.inference import InferenceError, Ollama, normalize
-from fieldguide.library import LibrarySearch, build_library, file_sha256, main
+from fieldguide.library import CATALOG_PAGE_SIZE, LibrarySearch, build_library, file_sha256, main
 
 
 FIXTURE = Path(__file__).resolve().parents[1] / "fixtures" / "library-smoke.json"
@@ -73,6 +73,29 @@ class LibraryTest(unittest.TestCase):
         self.assertEqual(card["body_markdown"], doc["sources"][0]["sections"][0]["text"])
         without_chat = self.load(chat=None, allow_internal=True).search("как позвать на помощь", "RU")
         self.assertEqual(without_chat["related_items"][0]["related_wikipedia"], [related])
+        self.assertEqual(guide.card(card["citation_id"], guide.digest)["related_wikipedia"], [related])
+
+    def test_catalog_pagination_covers_source_without_repeated_cards(self):
+        doc = json.loads(self.manifest.read_bytes())
+        source = doc["sources"][0]
+        template = source["sections"][0]
+        source["sections"] = [dict(template, id=f"card-{index}", region="RU")
+                              for index in range(CATALOG_PAGE_SIZE + 3)]
+        self.manifest.write_text(json.dumps(doc), encoding="utf-8")
+        self.build()
+        guide = self.load()
+        self.model.offline = True
+        first = guide.catalog("RU", source["id"])
+        second = guide.catalog("RU", source["id"], first["next_offset"])
+        self.assertEqual(first["total"], CATALOG_PAGE_SIZE + 3)
+        self.assertEqual(len(first["items"]), CATALOG_PAGE_SIZE)
+        self.assertEqual(len(second["items"]), 3)
+        self.assertEqual(second["previous_offset"], 0)
+        self.assertIsNone(second["next_offset"])
+        ids = [card["citation_id"] for card in first["items"] + second["items"]]
+        self.assertEqual(len(ids), len(set(ids)))
+        self.assertEqual(guide.catalog("US", source["id"])["items"], [])
+        self.assertEqual(guide.card(ids[-1], guide.digest)["body_markdown"], template["text"])
 
     def test_local_wikipedia_rejects_release_and_invalid_links(self):
         doc = json.loads(self.manifest.read_bytes())
