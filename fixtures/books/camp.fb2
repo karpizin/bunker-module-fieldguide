@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="windows-1251"?>
+<FictionBook xmlns="http://www.gribuser.ru/xml/fictionbook/2.0" xmlns:l="http://www.w3.org/1999/xlink"><description><title-info><genre>reference</genre>
+<author><first-name>Пётр</first-name><last-name>Лесной</last-name></author><book-title>Зимний лагерь</book-title><annotation><p>Советы для похода зимой.</p></annotation><lang>ru</lang><sequence name="Походы" number="2"/></title-info>
+<publish-info><publisher>Тропа</publisher><year>2026</year></publish-info></description>
+<body><title><p>Пётр Лесной</p><p>Зимний лагерь</p></title>
+<section><title><p>Глава 1</p><p>Место</p></title><p>Палатку ставят за ветром<a l:href="#n1" type="note">[1]</a>.</p>
+<section><title><p>Печь</p></title><p>Дрова сушат у печи.</p><poem><stanza><v>Огонь горит,</v><v>и снег не страшен.</v></stanza></poem></section></section>
+<section><title><p>Глава 2</p></title><p>Выход в семь утра.</p></section></body>
+<body name="notes"><title><p>Примечания</p></title><section id="n1"><title><p>1</p></title><p>Лучше всего за скалой.</p></section></body>
+<binary id="cover.jpg" content-type="image/jpeg">AAAA</binary></FictionBook>

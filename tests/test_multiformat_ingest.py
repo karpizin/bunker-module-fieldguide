@@ -13,10 +13,12 @@ from PIL import Image, ImageDraw, ImageFont
 from reportlab.lib.utils import ImageReader
 from reportlab.pdfgen import canvas
 
+from fieldguide.books import EPUB, FB2, book_pages
 from fieldguide.ingest import build_index
 from fieldguide.store import PackStore
 
 FIXTURE = Path(__file__).resolve().parents[1] / "fixtures" / "synthetic-pack"
+BOOKS = FIXTURE.parent / "books"
 
 
 def _test_image() -> Image.Image:
@@ -83,8 +85,29 @@ def make_mixed_source(root: Path) -> Path:
         })
         if source_id == "mixed-pdf":
             manifest["files"][-1]["pages"][1]["risk"] = "restricted"
+    for name, media_type in (("camp.fb2", FB2), ("handbook.epub", EPUB)):
+        add_book(source, manifest, name, (BOOKS / name).read_bytes(), media_type)
     manifest_path.write_text(json.dumps(manifest, ensure_ascii=False), encoding="utf-8")
     return source
+
+
+def add_book(source: Path, manifest: dict, name: str, raw: bytes, media_type: str) -> None:
+    """Put a book into a test pack the way an operator does: with the pages
+    that "python -m fieldguide.books" prints."""
+    source_id = "book-" + name.split(".")[0]
+    (source / "content" / name).write_bytes(raw)
+    manifest["sources"].append({
+        **manifest["sources"][0], "source_id": source_id, "title": f"Synthetic {source_id}",
+        "source_uri": f"urn:fieldguide:test:{source_id}",
+    })
+    manifest["files"].append({
+        "path": f"content/{name}", "sha256": hashlib.sha256(raw).hexdigest(), "bytes": len(raw),
+        "media_type": media_type, "source_id": source_id,
+        "pages": [
+            {"index": index, "label": label, "ref": f"p{index}", "risk": "reference"}
+            for index, (label, _) in enumerate(book_pages(raw, media_type), 1)
+        ],
+    })
 
 
 class MultiFormatIngestTests(unittest.TestCase):
@@ -99,10 +122,11 @@ class MultiFormatIngestTests(unittest.TestCase):
     def test_combined_index_has_stable_citations_and_digest(self) -> None:
         self.store.install_and_activate(self.source)
         count, digest = build_index(self.store, "synthetic-pack", self.output)
-        self.assertEqual(count, 6)
+        self.assertEqual(count, 15)
         original = self.output.read_bytes()
         records = [json.loads(line) for line in original.splitlines()]
         self.assertEqual([record["extraction_method"] for record in records], [
+            *["fb2_text"] * 5, *["epub_text"] * 4,
             "djvu_text", "djvu_ocr", "pdf_text", "pdf_ocr", "markdown", "markdown",
         ])
         self.assertEqual(len({record["citation_id"] for record in records}), count)

@@ -11,6 +11,8 @@ from datetime import date
 from pathlib import Path, PurePosixPath
 from typing import Any
 
+from .books import MEDIA_TYPES as BOOK_TYPES
+
 MAX_MANIFEST_BYTES = 64 * 1024
 MAX_TEST_FILE_BYTES = 16 * 1024 * 1024
 PACK_ID_RE = re.compile(r"[a-z][a-z0-9-]{2,63}\Z")
@@ -159,7 +161,7 @@ def validate_pack(directory: Path) -> dict[str, Any]:
         if _text(entry["source_id"], "source_id", 64) not in source_ids:
             raise PackError("file references an unknown source")
         referenced_sources.add(entry["source_id"])
-        formats = ("text/markdown",) if pilot else ("text/markdown", "application/pdf", "image/vnd.djvu")
+        formats = ("text/markdown",) if pilot else ("text/markdown", "application/pdf", "image/vnd.djvu", *BOOK_TYPES)
         if entry["media_type"] not in formats:
             raise PackError("unsupported pack media type")
         if type(entry["bytes"]) is not int or not 0 < entry["bytes"] <= MAX_TEST_FILE_BYTES:

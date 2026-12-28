@@ -13,6 +13,8 @@ fixtures
 *.djvu
 *.chm
 *.epub
+*.fb2
+*.fbz
 data
 models
 corpus

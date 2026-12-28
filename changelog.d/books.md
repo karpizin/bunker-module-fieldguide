@@ -1,0 +1,1 @@
+- Test packs may hold EPUB and FB2 books (also FB2.ZIP). A page is a chapter, its label is the path in the contents; `python3 -m fieldguide.books` prints the pages for the manifest.
