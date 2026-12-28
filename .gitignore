@@ -16,3 +16,4 @@ __pycache__/
 .coverage
 coverage.xml
 coverage-summary.txt
+!fixtures/books/*.epub

@@ -38,6 +38,10 @@ allowed = search('PDF text layer', risk='reference')
 assert [hit.citation_id for hit in allowed.citations] == [
     'synthetic-pack@0.1.0:content/mixed.pdf#p1'
 ]
+for query, citation in (('запасной картридж', 'handbook.epub#p3'), ('дрова печи', 'camp.fb2#p3')):
+    chapter = search(query, risk='reference')
+    assert [hit.citation_id for hit in chapter.citations] == ['synthetic-pack@0.1.0:content/' + citation], chapter
+    assert ' / ' in chapter.citations[0].page_label
 for policy in ('reference', 'restricted', 'unclassified'):
     denied = search('ГРИБЫ КАРТА', risk=policy)
     assert denied.status == 'insufficient_evidence' and not denied.citations
@@ -81,15 +85,15 @@ def main() -> None:
         first = run_ingest()
         original = (work / "pages.jsonl").read_bytes()
         records = [json.loads(line) for line in original.splitlines()]
-        assert first["count"] == len(records) == 6, first
+        assert first["count"] == len(records) == 15, first
         assert hashlib.sha256(original).hexdigest() == first["digest"]
         assert [record["extraction_method"] for record in records] == [
-            "djvu_text", "djvu_ocr", "pdf_text", "pdf_ocr", "markdown", "markdown",
+            *["fb2_text"] * 5, *["epub_text"] * 4, "djvu_text", "djvu_ocr", "pdf_text", "pdf_ocr", "markdown", "markdown",
         ]
         assert [record["risk"] for record in records] == [
-            "reference", "unclassified", "reference", "restricted", "reference", "reference",
+            *["reference"] * 9, "reference", "unclassified", "reference", "restricted", "reference", "reference",
         ]
-        assert len({record["citation_id"] for record in records}) == 6
+        assert len({record["citation_id"] for record in records}) == 15
         for record in records:
             assert record["citation_id"] == (
                 f"synthetic-pack@0.1.0:{record['path']}#{record['page_ref']}"
@@ -101,7 +105,7 @@ def main() -> None:
         second = run_ingest()
         assert second == first, (first, second)
         assert (work / "pages.jsonl").read_bytes() == original
-        print(f"offline ingest smoke: 6 pages, 4 extraction methods, stable SHA-256 {first['digest']}")
+        print(f"offline ingest smoke: 15 pages, 7 extraction methods, stable SHA-256 {first['digest']}")
         print("offline search smoke: explicit reference allowed; default, restricted and unclassified denied")
         print("offline safety smoke: citation IDs only, high-risk refusal, emergency referral")
 

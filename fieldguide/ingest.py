@@ -15,6 +15,7 @@ from io import BytesIO
 from pathlib import Path
 from typing import Any
 
+from .books import EPUB, MEDIA_TYPES as BOOK_TYPES, BookError, book_pages
 from .packs import PILOT_SCOPE, PackError
 from .store import ActivePack, PackStore
 
@@ -188,6 +189,21 @@ def _djvu_pages(raw: bytes, expected_refs: list[str], language: str) -> list[tup
             raise IngestError("DjVu returned invalid page text or count") from exc
 
 
+def _book_pages(raw: bytes, media_type: str, declared: list[dict[str, Any]]) -> list[tuple[str, str]]:
+    try:
+        pages = book_pages(raw, media_type)
+    except BookError as exc:
+        raise IngestError(f"book could not be read: {exc}") from exc
+    if len(pages) != len(declared):
+        raise IngestError(f"book has {len(pages)} pages, the manifest declares {len(declared)}")
+    for page, (label, _) in zip(declared, pages):
+        # The label is the citation of a book: it must name the chapter.
+        if page["label"] != label:
+            raise IngestError(f"book page {page['ref']} is {label!r}, the manifest calls it {page['label']!r}")
+    method = "epub_text" if media_type == EPUB else "fb2_text"
+    return [(text, method) for _, text in pages]
+
+
 def page_metadata(active: ActivePack) -> Iterator[dict[str, Any]]:
     if active.manifest["pack_scope"] not in ("test_only", PILOT_SCOPE):
         raise IngestError("pack scope cannot be indexed")
@@ -234,6 +250,8 @@ def extract_pages(active: ActivePack) -> list[dict[str, Any]]:
             pages = _pdf_pages(raw, expected_refs, active.manifest["language"])
         elif entry["media_type"] == "image/vnd.djvu":
             pages = _djvu_pages(raw, expected_refs, active.manifest["language"])
+        elif entry["media_type"] in BOOK_TYPES:
+            pages = _book_pages(raw, entry["media_type"], entry["pages"])
         else:
             raise IngestError("unsupported ingest media type")
         if len(pages) != len(expected_refs):
