@@ -1,5 +1,12 @@
 #!/usr/bin/env python3
-"""Require a SemVer advance for changes to a module's tracked product files."""
+"""Require a SemVer advance for changes to a module's tracked product files.
+
+On a release line (`release/<major>.<minor>`, RELEASE-14-02) the version moves
+once, at the cut. An ordinary PR into the line keeps `VERSION` and records
+its product change as a new fragment `changelog.d/<name>.md`. The cut PR
+declares `Release-Cut: X.Y.Z`, sets that version, folds every fragment into
+`CHANGELOG.md` under `## X.Y.Z` and leaves `changelog.d/` with no fragments.
+"""
 
 import argparse
 import json
@@ -23,6 +30,8 @@ POLICY_FILES = {
     ".github/workflows/security.yml",
 }
 ROOT_DOCS = {"README", "CHANGELOG", "CONTRIBUTING", "LICENSE", "NOTICE"}
+RELEASE_LINE = re.compile(r"(?:refs/heads/)?release/(0|[1-9]\d*)\.(0|[1-9]\d*)\Z")
+FRAGMENTS = "changelog.d"
 
 
 class VersionError(Exception):
@@ -75,10 +84,18 @@ def version(ref, path):
     return tuple(map(int, match.groups())), raw
 
 
+def fragment(path, scope=""):
+    base = f"{scope}/{FRAGMENTS}" if scope else FRAGMENTS
+    parsed = PurePosixPath(path)
+    return str(parsed.parent) == base and parsed.suffix == ".md" and parsed.name != "README.md"
+
+
 def product_path(path, version_path, scope):
     # A standalone VERSION contains only the version. A project descriptor
     # can also contain production dependencies and build settings.
     if (path == version_path and PurePosixPath(path).name == "VERSION") or path in POLICY_FILES:
+        return False
+    if fragment(path, scope) or path == (f"{scope}/{FRAGMENTS}/README.md" if scope else f"{FRAGMENTS}/README.md"):
         return False
     if scope:
         if not path.startswith(scope + "/"):
@@ -132,15 +149,58 @@ def event_baseline(head):
     if name == "pull_request":
         pr = event["pull_request"]
         git("merge-base", "--is-ancestor", commit(pr["head"]["sha"]), head)
-        matches = re.findall(
-            r"(?im)^Version-Impact:[ \t]*(patch|minor|major)[ \t]*$", pr.get("body") or ""
-        )
+        body = pr.get("body") or ""
+        matches = re.findall(r"(?im)^Version-Impact:[ \t]*(patch|minor|major)[ \t]*$", body)
         if len(matches) > 1:
             raise VersionError("declare exactly one Version-Impact in the PR body")
-        return pr["base"]["sha"], matches[0].lower() if matches else None
+        cuts = re.findall(r"(?im)^Release-Cut:[ \t]*(\S+)[ \t]*$", body)
+        if len(cuts) > 1:
+            raise VersionError("declare at most one Release-Cut in the PR body")
+        line = pr["base"].get("ref", "")
+        return pr["base"]["sha"], matches[0].lower() if matches else None, line, cuts[0] if cuts else None
     if name == "push" and event.get("ref", "").startswith("refs/heads/"):
-        return event["before"], "patch"
+        return event["before"], "patch", event["ref"], "push"
     raise VersionError("use an explicit --base for this build or release event")
+
+
+def release_line(args, base, head, old_display, new_display, changed, cut):
+    """RELEASE-14-02: no per-PR version bump; fragments until the one cut."""
+    scope = args.scope.strip("/")
+    ref = "" if args.staged else head
+    if cut == "push":
+        # A merge into the line was checked as a PR; recheck its shape only.
+        cut = new_display if new_display != old_display else None
+    if cut is None:
+        if new_display != old_display:
+            raise VersionError(
+                f"on a release line only the cut PR changes the version ({old_display} -> {new_display}); "
+                f"declare Release-Cut: {new_display} or keep {old_display}"
+            )
+        added = git("diff", "--name-only", "--no-renames", "-z", "--diff-filter=A", base, head) \
+            if not args.staged else git("diff", "--name-only", "--no-renames", "-z", "--diff-filter=A", "--cached", head)
+        fragments = [p for p in added.decode("utf-8", errors="surrogateescape").split("\0") if p and fragment(p, scope)]
+        if changed and not fragments:
+            raise VersionError(
+                f"product changes on a release line need a new {FRAGMENTS}/<name>.md entry; "
+                f"changed: {', '.join(changed[:5])}"
+            )
+        print(f"release line: {old_display} kept; {len(changed)} product paths; "
+              f"{len(fragments)} new changelog fragments; PASS")
+        return 0
+    if not SEMVER.fullmatch(cut) or cut != new_display or precedence(new_display) <= precedence(old_display):
+        raise VersionError(f"Release-Cut {cut} must be the new, higher version ({old_display} -> {new_display})")
+    where = (scope + "/" if scope else "") + FRAGMENTS
+    listing = git("ls-files", "-z", "--", where) if args.staged else git("ls-tree", "-r", "--name-only", "-z", ref, "--", where)
+    left = [p for p in listing.decode("utf-8", errors="surrogateescape").split("\0") if p and fragment(p, scope)]
+    if left:
+        raise VersionError(f"the cut must fold every fragment into CHANGELOG.md; left: {', '.join(left[:5])}")
+    log = (scope + "/" if scope else "") + "CHANGELOG.md"
+    text = git("show", f"{ref}:{log}").decode("utf-8", errors="replace") if not args.staged \
+        else git("show", f":{log}").decode("utf-8", errors="replace")
+    if not re.search(rf"(?m)^## {re.escape(cut)}(?:\s|$)", text):
+        raise VersionError(f"{log} lacks a '## {cut}' section for the cut")
+    print(f"release cut: {old_display} -> {new_display}; fragments folded; PASS")
+    return 0
 
 
 def main():
@@ -153,14 +213,17 @@ def main():
     parser.add_argument("--impact", choices=IMPACTS)
     parser.add_argument("--version-path", default="VERSION")
     parser.add_argument("--scope", default="", help="component subtree in a monorepo")
+    parser.add_argument("--target", default="", help="target branch; release/X.Y uses the release-line rule")
+    parser.add_argument("--release-cut", default=None, help="the cut version, on a release line only")
     args = parser.parse_args()
     try:
         head = commit(args.head)
         if args.staged and head != commit("HEAD"):
             raise VersionError("staged mode must compare the index to actual HEAD")
         impact = args.impact or "patch"
+        target, cut = args.target, args.release_cut
         if args.github_event:
-            base, declared = event_baseline(head)
+            base, declared, target, cut = event_baseline(head)
             if args.impact and declared and args.impact != declared:
                 raise VersionError("explicit impact disagrees with the PR declaration")
             impact = declared or args.impact
@@ -183,6 +246,10 @@ def main():
         ]
         if precedence(new_display) < precedence(old_display):
             raise VersionError(f"version regressed: {old_display} -> {new_display}")
+        if RELEASE_LINE.fullmatch(target or ""):
+            return release_line(args, base, head, old_display, new_display, changed, cut)
+        if cut not in (None, "push"):
+            raise VersionError("Release-Cut is only for a PR into a release/X.Y line")
         if changed:
             if impact is None:
                 raise VersionError(
